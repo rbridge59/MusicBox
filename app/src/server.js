@@ -20,6 +20,22 @@ const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 const PORT = Number(process.env.PORT || 8080);
 const LOG_LEVEL = process.env.LOG_LEVEL || 'info';
 
+// In Docker the app starts as root only to make sure the /data volume (often a
+// fresh root-owned folder on the host) is writable, then drops to RUN_AS.
+if (process.getuid?.() === 0 && process.env.RUN_AS) {
+  const [uid, gid] = process.env.RUN_AS.split(':').map(Number);
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const fix = (p) => {
+      fs.chownSync(p, uid, gid);
+      if (fs.statSync(p).isDirectory()) for (const f of fs.readdirSync(p)) fix(path.join(p, f));
+    };
+    fix(DATA_DIR);
+  } catch (e) { console.warn(`[warn] could not prepare ${DATA_DIR}: ${e.message}`); }
+  process.setgid(gid);
+  process.setuid(uid);
+}
+
 const log = {
   debug: (...a) => LOG_LEVEL === 'debug' && console.log('[debug]', ...a),
   info: (...a) => console.log('[info]', ...a),
