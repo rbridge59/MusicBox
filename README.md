@@ -1,5 +1,7 @@
 # MusicBox
 
+> **New: a standalone app that doesn't need Home Assistant.** It runs in Docker (for example on Proxmox), talks to the Sonos speakers directly, plays Apple Music and Jellyfin, scrobbles to Last.fm and works on the Echo Show 15, iPad and iPhone. See [`app/README.md`](app/README.md). The Home Assistant card below is the older version.
+
 A Home Assistant dashboard card for playing music on Sonos speakers.
 
 - **Browse and search** Apple Music, Jellyfin and your Music Assistant library (albums, playlists, artists, songs, radio).

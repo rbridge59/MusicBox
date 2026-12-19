@@ -1,0 +1,235 @@
+// End-to-end tests against the pretend Sonos household in mock-sonos.js.
+// Run with: npm test   (needs Linux loopback addresses 127.0.0.x)
+
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import fs from 'node:fs';
+import os from 'node:os';
+import { startMock, speakers, calls, lastfmMock } from './mock-sonos.js';
+import { LastFm } from '../src/lastfm.js';
+import { parseDidl, hmsToSeconds } from '../src/xml.js';
+import { Jellyfin } from '../src/jellyfin.js';
+import { AppleMusic } from '../src/apple.js';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PORT = 18090;
+const base = `http://127.0.0.1:${PORT}`;
+let stopMock;
+let server;
+
+const get = async (p) => (await fetch(base + p)).json();
+const post = async (p, body) => {
+  const r = await fetch(base + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error);
+  return j;
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const BEDROOM = speakers[0].uuid;
+const KITCHEN = speakers[4].uuid;
+
+before(async () => {
+  stopMock = await startMock();
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-'));
+  server = spawn(process.execPath, ['src/server.js'], {
+    cwd: root,
+    env: {
+      ...process.env, PORT: String(PORT), DATA_DIR: data, SONOS_HOSTS: speakers[2].ip, POLL_MS: '500',
+      JELLYFIN_URL: 'http://127.0.0.30:8096', JELLYFIN_API_KEY: 'test-key',
+      APPLE_SEARCH_BASE: 'http://127.0.0.31:8080', APPLE_CHART_BASE: 'http://127.0.0.31:8080',
+      WIKI_BASE: 'http://127.0.0.31:8080', LASTFM_API_BASE: 'http://127.0.0.31:8080/2.0/',
+    },
+    stdio: 'ignore',
+  });
+  for (let i = 0; i < 50; i++) {
+    try { const s = await get('/api/state'); if (s.players.length === 8 && s.groups.every((g) => g.now)) break; } catch {}
+    await sleep(200);
+  }
+});
+
+after(() => { server?.kill(); stopMock?.(); });
+
+test('finds all eight rooms from one speaker IP and groups them', async () => {
+  const s = await get('/api/state');
+  assert.equal(s.players.length, 8);
+  assert.deepEqual(s.players.map((p) => p.name), ['Bedroom', 'Conservatory', 'Front1', 'Frontroom2', 'Kitchen', 'Projector', 'Turntable', 'TV']);
+  const kitchen = s.groups.find((g) => g.id === KITCHEN);
+  assert.equal(kitchen.name, 'Kitchen + Frontroom2');
+  assert.equal(kitchen.now.state, 'PLAYING');
+  assert.equal(kitchen.now.artist, 'The Beatles');
+  assert.match(kitchen.now.art, /^http:\/\/127\.0\.0\.15:1400\/getaa/);
+  assert.equal(kitchen.now.service, 'Apple Music');
+  const radio = s.groups.find((g) => g.name === 'Projector').now;
+  assert.equal(radio.source, 'radio');
+  assert.equal(radio.title, 'Maria También');
+  assert.equal(radio.album, 'BBC Radio 6 Music');
+  assert.ok(s.players.find((p) => p.name === 'Turntable').lineIn);
+  assert.ok(s.players.find((p) => p.name === 'TV').tv);
+});
+
+test('Jellyfin album plays from the tapped track with album order kept', async () => {
+  await post('/api/jellyfin/play', { group: BEDROOM, type: 'album', id: 'alb0', start: 2 });
+  await sleep(600);
+  const q = await get(`/api/queue?group=${BEDROOM}`);
+  assert.equal(q.total, 6);
+  assert.equal(q.items[0].title, 'Rumours Intro');
+  const s = await get('/api/state');
+  const now = s.groups.find((g) => g.id === BEDROOM).now;
+  assert.equal(now.trackNumber, 3);
+  assert.equal(now.title, 'Rumours Second Hand News');
+  assert.equal(now.service, 'Jellyfin');
+  // Stream URLs: 44.1k FLAC direct, 96k/24-bit converted to 48k/16-bit FLAC, MP3 direct.
+  const adds = calls.filter((c) => c.action === 'AddURIToQueue' && c.room === 'Bedroom').map((c) => c.args.EnqueuedURI);
+  assert.match(adds[0], /\/Audio\/alb0-t1\/stream\.flac\?static=true&api_key=test-key$/);
+  assert.match(adds[1], /\/Audio\/alb0-t2\/stream\.mp3\?static=true/);
+  assert.match(adds[2], /stream\.flac\?audioCodec=flac&maxAudioSampleRate=48000&maxAudioBitDepth=16/);
+});
+
+test('Apple Music songs and albums use the Sonos Apple Music service with the detected account', async () => {
+  calls.length = 0;
+  await post('/api/apple/play', { group: BEDROOM, type: 'song', id: '5001', title: 'Go Your Own Way' });
+  await post('/api/apple/play', { group: BEDROOM, type: 'album', id: '900', title: 'Rumours', mode: 'add' });
+  const adds = calls.filter((c) => c.action === 'AddURIToQueue');
+  assert.equal(adds[0].args.EnqueuedURI, 'x-sonos-http:song%3a5001.mp4?sid=204&flags=8224&sn=3');
+  assert.match(adds[0].args.EnqueuedURIMetaData, /SA_RINCON52231_X_#Svc52231-0-Token/);
+  assert.equal(adds[1].args.EnqueuedURI, 'x-rincon-cpcontainer:0004206calbum%3a900');
+  const r = await get('/api/apple/search?q=fleetwood');
+  assert.equal(r.songs[0].title, 'Dreams');
+  assert.match(r.albums[0].art, /600x600bb\.jpg$/);
+});
+
+test('favourites: radio plays directly, playlists go through the queue', async () => {
+  const fav = await get('/api/favourites');
+  assert.equal(fav.items.length, 5);
+  calls.length = 0;
+  await post('/api/favourites/play', { group: BEDROOM, id: 'FV:2/1' });
+  assert.ok(calls.find((c) => c.action === 'SetAVTransportURI' && c.args.CurrentURI.startsWith('x-sonosapi-stream:s24940')));
+  calls.length = 0;
+  await post('/api/favourites/play', { group: BEDROOM, id: 'FV:2/0' });
+  assert.ok(calls.find((c) => c.action === 'AddURIToQueue' && c.args.EnqueuedURI.includes('playlist')));
+});
+
+test('grouping, volume, transport and line-in', async () => {
+  await post('/api/group', { coordinator: BEDROOM, members: [speakers[2].uuid] });
+  let s = await get('/api/state');
+  assert.deepEqual(s.groups.find((g) => g.id === BEDROOM).members, [BEDROOM, speakers[2].uuid]);
+  await post('/api/group', { coordinator: BEDROOM, members: [] });
+  s = await get('/api/state');
+  assert.deepEqual(s.groups.find((g) => g.id === BEDROOM).members, [BEDROOM]);
+
+  await post('/api/volume', { uuid: BEDROOM, volume: 33 });
+  assert.equal(speakers[0].volume, 33);
+  await post('/api/mute', { uuid: BEDROOM, mute: true });
+  assert.equal(speakers[0].mute, true);
+
+  await post('/api/transport', { group: BEDROOM, action: 'pause' });
+  await post('/api/transport', { group: BEDROOM, action: 'shuffle', value: true });
+  assert.ok(calls.find((c) => c.action === 'SetPlayMode' && c.args.NewPlayMode === 'SHUFFLE_NOREPEAT'));
+
+  calls.length = 0;
+  await post('/api/linein', { group: speakers[1].uuid, source: speakers[6].uuid });
+  assert.ok(calls.find((c) => c.action === 'SetAVTransportURI' && c.args.CurrentURI === `x-rincon-stream:${speakers[6].uuid}`));
+  await post('/api/linein', { group: speakers[1].uuid, source: speakers[7].uuid });
+  assert.ok(calls.find((c) => c.args.CurrentURI === `x-sonos-htastream:${speakers[7].uuid}:spdif`));
+});
+
+test('settings keep the Jellyfin key secret and art proxy only fetches known hosts', async () => {
+  const s = await get('/api/settings');
+  assert.ok(!JSON.stringify(s).includes('test-key'));
+  await post('/api/settings', { jellyfinUser: 'russell', jellyfinApiKey: '' });
+  assert.equal((await post('/api/jellyfin/test', {})).ok, true);
+  assert.equal((await fetch(`${base}/api/art?u=${encodeURIComponent('http://169.254.169.254/latest')}`)).status, 400);
+  const art = await fetch(`${base}/api/art?u=${encodeURIComponent(`http://${speakers[0].ip}:1400/getaa?u=x`)}`);
+  assert.equal(art.status, 200);
+});
+
+test('xml helpers', () => {
+  assert.equal(hmsToSeconds('1:02:03'), 3723);
+  const d = parseDidl('<DIDL-Lite><item id="a" parentID="b"><dc:title>A &amp; B</dc:title><res protocolInfo="x" duration="0:03:00">http://h/x?a=1&amp;b=2</res></item></DIDL-Lite>');
+  assert.equal(d[0].title, 'A & B');
+  assert.equal(d[0].uri, 'http://h/x?a=1&b=2');
+  const jf = new Jellyfin(() => ({ jellyfinUrl: 'http://jf:8096', jellyfinApiKey: 'k' }));
+  const item = jf.sonosItem({ Id: 'x', Name: 'Tom & Jerry', Artists: ['A'], MediaSources: [{ Container: 'mp3' }] });
+  assert.match(item.metadata, /Tom &amp; Jerry/);
+  const am = new AppleMusic(() => ({}));
+  assert.match(am.sonosItem('song', '1', 'x', null).uri, /sn=1$/);
+});
+
+test('Last.fm: connect an account through the app, then now-playing updates are sent', async () => {
+  await post('/api/settings', { lastfmApiKey: 'lfm-key', lastfmSecret: 'lfm-secret' });
+  const c = await post('/api/lastfm/connect', {});
+  assert.match(c.url, /^https:\/\/www\.last\.fm\/api\/auth\/\?api_key=lfm-key&token=tok123$/);
+  const f = await post('/api/lastfm/finish', {});
+  assert.equal(f.user, 'russell');
+  const st = await get('/api/lastfm');
+  assert.equal(st.connected, true);
+  assert.equal(st.enabled, true);
+  await sleep(1500);
+  assert.ok(lastfmMock.nowPlaying.some((n) => n.artist === 'The Beatles' && n.sk === 'sess456'));
+  const settings = await get('/api/settings');
+  assert.ok(!JSON.stringify(settings).includes('lfm-secret') && !JSON.stringify(settings).includes('sess456'));
+});
+
+test('artist and album info come from Last.fm, with a 1500px cover for Immersive View', async () => {
+  const al = await get(`/api/info/album?artist=${encodeURIComponent('Fleetwood Mac')}&album=${encodeURIComponent('Rumours (Deluxe Edition)')}`);
+  assert.equal(al.source, 'Last.fm');
+  assert.match(al.bio, /eleventh studio album/);
+  assert.match(al.art, /1500x1500bb\.jpg$/);
+  const ar = await get(`/api/info/artist?artist=${encodeURIComponent('Fleetwood Mac')}`);
+  assert.equal(ar.source, 'Last.fm');
+  assert.ok(!ar.bio.includes('Read more on Last.fm') && !ar.bio.includes('Creative Commons'));
+  assert.deepEqual(ar.similar, ['Stevie Nicks', 'Eagles']);
+});
+
+test('collections hold albums from both sources, newest release first', async () => {
+  const c = await post('/api/collections', { name: 'Road trip' });
+  await post(`/api/collections/${c.id}/add`, { album: { source: 'jellyfin', id: 'alb5', title: 'Kind of Blue', artist: 'Miles Davis', released: '1959-08-17' } });
+  await post(`/api/collections/${c.id}/add`, { album: { source: 'apple', id: '901', title: 'Tusk', artist: 'Fleetwood Mac', released: '1979-10-12' } });
+  await post(`/api/collections/${c.id}/add`, { album: { source: 'jellyfin', id: 'alb4', title: 'Currents', artist: 'Tame Impala', released: '2015-07-17' } });
+  await post(`/api/collections/${c.id}/add`, { album: { source: 'jellyfin', id: 'alb4', title: 'Currents', artist: 'Tame Impala', released: '2015-07-17' } });
+  let r = await get(`/api/collections/${c.id}`);
+  assert.deepEqual(r.items.map((x) => x.title), ['Currents', 'Tusk', 'Kind of Blue']);
+  r = await get(`/api/collections/${c.id}?sort=oldest`);
+  assert.deepEqual(r.items.map((x) => x.title), ['Kind of Blue', 'Tusk', 'Currents']);
+  assert.deepEqual((await get('/api/collections-for?source=apple&id=901')).ids, [c.id]);
+  await post(`/api/collections/${c.id}/remove`, { source: 'apple', id: '901' });
+  assert.equal((await get('/api/collections')).items.find((x) => x.id === c.id).count, 2);
+  const jf = await get('/api/jellyfin/albums');
+  assert.equal(jf.items.length > 0, true);
+});
+
+test('scrobbler: half the track or 4 minutes, survives Last.fm outages, no doubles', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lfm-'));
+  const cfg = { lastfmApiKey: 'lfm-key', lastfmSecret: 'lfm-secret', lastfmSession: 'sess456', lastfmUser: 'russell' };
+  process.env.LASTFM_API_BASE = 'http://127.0.0.31:8080/2.0/';
+  const lf = new LastFm({ getConfig: () => cfg, saveConfig: () => {}, dataDir: dir, log: { warn() {} } });
+  clearInterval(lf.timer);
+  lastfmMock.scrobbles.length = 0;
+  lastfmMock.down = true;
+  const song = (pos, extra = {}) => ({ state: 'PLAYING', source: 'queue', artist: 'Kate Bush', title: 'Running Up That Hill', album: 'Hounds of Love', duration: 300, position: pos, ...extra });
+  let t = 1_800_000_000_000;
+  // Two separate rooms playing the same song at once.
+  for (let s = 0; s <= 160; s += 2, t += 2000) lf.observe([{ id: 'A', now: song(s) }, { id: 'B', now: song(s) }], t);
+  await sleep(300);
+  assert.equal(lf.queue.length, 1, 'one scrobble queued while Last.fm is down');
+  assert.ok(fs.existsSync(path.join(dir, 'scrobble-queue.json')), 'queue saved to disk');
+  // A fresh server (e.g. after a restart) picks the waiting scrobble up and sends it.
+  lastfmMock.down = false;
+  const lf2 = new LastFm({ getConfig: () => cfg, saveConfig: () => {}, dataDir: dir, log: { warn() {} } });
+  clearInterval(lf2.timer);
+  assert.equal(lf2.queue.length, 1);
+  await lf2.flush();
+  assert.equal(lf2.queue.length, 0);
+  assert.equal(lastfmMock.scrobbles.length, 1);
+  assert.equal(lastfmMock.scrobbles[0].track, 'Running Up That Hill');
+  // Paused time doesn't count; skipped tracks aren't scrobbled.
+  for (let s = 0; s < 100; s += 2, t += 2000) lf2.observe([{ id: 'A', now: song(10, { title: 'Paused', state: 'PAUSED_PLAYBACK' }) }], t);
+  for (let s = 0; s < 20; s += 2, t += 2000) lf2.observe([{ id: 'A', now: song(s, { title: 'Skipped' }) }], t);
+  // Radio and line-in are ignored by default.
+  for (let s = 0; s < 400; s += 2, t += 2000) lf2.observe([{ id: 'A', now: song(0, { title: 'On the radio', source: 'radio', duration: 0 }) }], t);
+  await sleep(200);
+  assert.equal(lf2.queue.length + lastfmMock.scrobbles.length, 1);
+});
