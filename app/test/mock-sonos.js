@@ -1,0 +1,344 @@
+// A pretend Sonos household (plus Jellyfin and Apple search) for local tests
+// and screenshots. Each speaker listens on its own loopback IP, port 1400,
+// like the real thing: 127.0.0.11, 127.0.0.12, ...
+//   node test/mock-sonos.js
+
+import http from 'node:http';
+import crypto from 'node:crypto';
+
+const ROOMS = [
+  ['Bedroom', 'Play:1'], ['Conservatory', 'ZP100'], ['Front1', 'Play:1'], ['Frontroom2', 'Play:1'],
+  ['Kitchen', 'Play:3'], ['Projector', 'Play:5'], ['Turntable', 'Connect'], ['TV', 'Playbar'],
+];
+const COLORS = ['#e4572e', '#29335c', '#f3a712', '#a8c686', '#669bbc', '#8e44ad', '#16a085', '#c0392b'];
+
+const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const hms = (s) => `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+
+export const speakers = ROOMS.map(([name, model], i) => ({
+  name, model, ip: `127.0.0.${11 + i}`, uuid: `RINCON_MOCK${String(i).padStart(2, '0')}01400`,
+  volume: 20 + i * 5, mute: false, coordinator: null,
+  queue: [], uri: '', uriMeta: '', state: 'STOPPED', track: 1, pos: 0, startedAt: 0, playMode: 'NORMAL',
+}));
+speakers.forEach((s) => { s.coordinator = s.uuid; });
+const byUuid = (u) => speakers.find((s) => s.uuid === u);
+
+function trackDidl(t, host) {
+  return `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="-1" parentID="-1" restricted="true"><res protocolInfo="sonos.com-http:*:audio/mp4:*" duration="${hms(t.duration)}">${esc(t.uri)}</res><upnp:albumArtURI>${esc(t.art || `/getaa?s=1&u=${encodeURIComponent(t.title)}`)}</upnp:albumArtURI><upnp:class>object.item.audioItem.musicTrack</upnp:class><dc:title>${esc(t.title)}</dc:title><dc:creator>${esc(t.artist)}</dc:creator><upnp:album>${esc(t.album)}</upnp:album></item></DIDL-Lite>`;
+}
+
+function seedPlaying() {
+  const k = speakers[4]; // Kitchen + Frontroom2 playing an album
+  k.queue = ['Hey Jude', 'Let It Be', 'Something', 'Come Together', 'Here Comes the Sun'].map((t, i) => ({
+    title: t, artist: 'The Beatles', album: '1 (Remastered)', duration: 180 + i * 17, uri: `x-sonos-http:song%3a${100 + i}.mp4?sid=204&flags=8224&sn=3`,
+  }));
+  k.uri = `x-rincon-queue:${k.uuid}#0`; k.state = 'PLAYING'; k.track = 2; k.pos = 42; k.startedAt = Date.now();
+  speakers[3].coordinator = k.uuid;
+  const p = speakers[5]; // Projector on the radio
+  p.uri = 'x-sonosapi-stream:s24940?sid=254&flags=8224&sn=0'; p.uriMeta = 'BBC Radio 6 Music'; p.state = 'PLAYING'; p.startedAt = Date.now();
+  p.streamContent = 'Khruangbin - Maria También';
+}
+seedPlaying();
+
+function now(s) {
+  return s.state === 'PLAYING' ? s.pos + (Date.now() - s.startedAt) / 1000 : s.pos;
+}
+
+function topology() {
+  const groups = speakers.filter((s) => s.coordinator === s.uuid).map((c) => {
+    const members = speakers.filter((s) => s.coordinator === c.uuid);
+    return `<ZoneGroup Coordinator="${c.uuid}" ID="${c.uuid}:1">${members.map((m) => `<ZoneGroupMember UUID="${m.uuid}" Location="http://${m.ip}:1400/xml/device_description.xml" ZoneName="${m.name}" SoftwareVersion="57.19-41110"/>`).join('')}</ZoneGroup>`;
+  });
+  return `<ZoneGroupState><ZoneGroups>${groups.join('')}</ZoneGroups><VanishedDevices></VanishedDevices></ZoneGroupState>`;
+}
+
+const FAVS = [
+  { title: 'Chill Vibes', desc: 'Apple Music playlist', uri: 'x-rincon-cpcontainer:1006206cplaylist%3apl.abc?sid=204&flags=8300&sn=3', cls: 'object.container.playlistContainer', color: 3 },
+  { title: 'BBC Radio 6 Music', desc: 'TuneIn', uri: 'x-sonosapi-stream:s24940?sid=254&flags=8224&sn=0', cls: 'object.item.audioItem.audioBroadcast', color: 1 },
+  { title: 'Rumours', desc: 'Apple Music album', uri: 'x-rincon-cpcontainer:0004206calbum%3a1440656471', cls: 'object.container.album.musicAlbum', color: 0 },
+  { title: 'Classic FM', desc: 'TuneIn', uri: 'x-sonosapi-stream:s8439?sid=254&flags=8224&sn=0', cls: 'object.item.audioItem.audioBroadcast', color: 5 },
+  { title: 'Friday Night Mix', desc: 'Apple Music playlist', uri: 'x-rincon-cpcontainer:1006206cplaylist%3apl.def?sid=204&flags=8300&sn=3', cls: 'object.container.playlistContainer', color: 6 },
+];
+
+function browse(s, objectId) {
+  let items = '';
+  let n = 0;
+  if (objectId === 'FV:2') {
+    items = FAVS.map((f, i) => `<item id="FV:2/${i}" parentID="FV:2" restricted="false"><dc:title>${esc(f.title)}</dc:title><upnp:class>object.itemobject.item.sonos-favorite</upnp:class><r:ordinal>${i}</r:ordinal><res protocolInfo="x:*:*:*">${esc(f.uri)}</res><upnp:albumArtURI>/getaa?s=1&amp;u=${encodeURIComponent(f.title)}</upnp:albumArtURI><r:type>instantPlay</r:type><r:description>${esc(f.desc)}</r:description><r:resMD>${esc(`<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="x" parentID="y" restricted="true"><dc:title>${esc(f.title)}</dc:title><upnp:class>${f.cls}</upnp:class><desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">SA_RINCON52231_X_#Svc52231-0-Token</desc></item></DIDL-Lite>`)}</r:resMD></item>`).join('');
+    n = FAVS.length;
+  } else if (objectId === 'SQ:') {
+    items = '<container id="SQ:1" parentID="SQ:" restricted="true"><dc:title>Party</dc:title><res protocolInfo="file:*:audio/mpegurl:*">file:///jffs/settings/savedqueues.rsq#1</res><upnp:class>object.container.playlistContainer</upnp:class></container>';
+    n = 1;
+  } else if (objectId === 'Q:0') {
+    items = s.queue.map((t, i) => trackDidl(t, s.ip).replace(/^<DIDL-Lite[^>]*>|<\/DIDL-Lite>$/g, '').replace('id="-1"', `id="Q:0/${i + 1}"`)).join('');
+    n = s.queue.length;
+  }
+  const result = `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">${items}</DIDL-Lite>`;
+  return { Result: result, NumberReturned: n, TotalMatches: n, UpdateID: 1 };
+}
+
+export const calls = [];
+
+function handle(s, action, a) {
+  calls.push({ room: s.name, action, args: a });
+  const c = byUuid(s.coordinator);
+  switch (action) {
+    case 'GetZoneGroupState': return { ZoneGroupState: topology() };
+    case 'GetVolume': return { CurrentVolume: s.volume };
+    case 'SetVolume': s.volume = Number(a.DesiredVolume); return {};
+    case 'GetMute': return { CurrentMute: s.mute ? 1 : 0 };
+    case 'SetMute': s.mute = a.DesiredMute === '1'; return {};
+    case 'SnapshotGroupVolume': return {};
+    case 'SetGroupVolume': {
+      const members = speakers.filter((m) => m.coordinator === s.uuid);
+      const avg = members.reduce((x, m) => x + m.volume, 0) / members.length;
+      members.forEach((m) => { m.volume = Math.max(0, Math.min(100, Math.round(m.volume + Number(a.DesiredVolume) - avg))); });
+      return {};
+    }
+    case 'GetTransportInfo': return { CurrentTransportState: c.state, CurrentTransportStatus: 'OK', CurrentSpeed: 1 };
+    case 'GetTransportSettings': return { PlayMode: c.playMode, RecQualityMode: 'NOT_IMPLEMENTED' };
+    case 'SetPlayMode': s.playMode = a.NewPlayMode; return {};
+    case 'GetMediaInfo': return {
+      NrTracks: c.queue.length, CurrentURI: c.uri,
+      CurrentURIMetaData: c.uriMeta ? `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="R" parentID="R" restricted="true"><dc:title>${esc(c.uriMeta)}</dc:title><upnp:class>object.item.audioItem.audioBroadcast</upnp:class></item></DIDL-Lite>` : '',
+    };
+    case 'GetPositionInfo': {
+      if (c.uri.startsWith('x-sonosapi-stream')) {
+        return { Track: 1, TrackDuration: '0:00:00', RelTime: hms(now(c)), TrackURI: c.uri,
+          TrackMetaData: `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="-1" parentID="-1" restricted="true"><upnp:albumArtURI>/getaa?s=1&amp;u=radio</upnp:albumArtURI><r:streamContent>${esc(c.streamContent || '')}</r:streamContent><dc:title>x</dc:title><upnp:class>object.item</upnp:class></item></DIDL-Lite>` };
+      }
+      if (c.uri.startsWith('x-rincon-stream')) {
+        return { Track: 1, TrackDuration: '0:00:00', RelTime: '0:00:00', TrackURI: c.uri, TrackMetaData: '' };
+      }
+      const t = c.queue[c.track - 1];
+      if (!t) return { Track: 0, TrackDuration: '0:00:00', RelTime: '0:00:00', TrackURI: '', TrackMetaData: '' };
+      let p = now(c);
+      if (p > t.duration) { c.track = c.track % c.queue.length + 1; c.pos = 0; c.startedAt = Date.now(); p = 0; }
+      return { Track: c.track, TrackDuration: hms(t.duration), RelTime: hms(p), TrackURI: t.uri, TrackMetaData: trackDidl(t, c.ip) };
+    }
+    case 'Play': s.state = 'PLAYING'; s.startedAt = Date.now(); return {};
+    case 'Pause': case 'Stop': s.pos = now(s); s.state = action === 'Stop' ? 'STOPPED' : 'PAUSED_PLAYBACK'; return {};
+    case 'Next': s.track = Math.min(s.queue.length, s.track + 1); s.pos = 0; s.startedAt = Date.now(); return {};
+    case 'Previous': s.track = Math.max(1, s.track - 1); s.pos = 0; s.startedAt = Date.now(); return {};
+    case 'Seek':
+      if (a.Unit === 'TRACK_NR') { s.track = Number(a.Target); s.pos = 0; } else {
+        const [h, m, sec] = a.Target.split(':').map(Number); s.pos = h * 3600 + m * 60 + sec;
+      }
+      s.startedAt = Date.now();
+      return {};
+    case 'SetAVTransportURI':
+      if (a.CurrentURI.startsWith('x-rincon:')) {
+        const rest = speakers.filter((m) => m.coordinator === s.uuid && m !== s);
+        rest.forEach((m) => { m.coordinator = rest[0].uuid; });
+        s.coordinator = a.CurrentURI.slice(9);
+        return {};
+      }
+      s.uri = a.CurrentURI; s.uriMeta = /<dc:title>([^<]*)/.exec(a.CurrentURIMetaData || '')?.[1] || ''; s.pos = 0;
+      if (s.uri.startsWith('x-sonosapi-stream')) s.streamContent = 'Fleetwood Mac - Dreams';
+      return {};
+    case 'BecomeCoordinatorOfStandaloneGroup':
+      if (s.coordinator === s.uuid) {
+        // Hand the rest of the group to the next member.
+        const rest = speakers.filter((m) => m.coordinator === s.uuid && m !== s);
+        if (rest[0]) { rest.forEach((m) => { m.coordinator = rest[0].uuid; }); Object.assign(rest[0], { queue: s.queue, uri: s.uri.replace(s.uuid, rest[0].uuid), state: s.state, track: s.track, pos: now(s), startedAt: Date.now() }); }
+      }
+      s.coordinator = s.uuid; s.state = 'STOPPED';
+      return {};
+    case 'RemoveAllTracksFromQueue': s.queue = []; return {};
+    case 'RemoveTrackFromQueue': s.queue.splice(Number(a.ObjectID.split('/')[1]) - 1, 1); return {};
+    case 'AddURIToQueue': {
+      const title = /<dc:title>([^<]*)/.exec(a.EnqueuedURIMetaData || '')?.[1] || a.EnqueuedURI;
+      const artist = /<dc:creator>([^<]*)/.exec(a.EnqueuedURIMetaData || '')?.[1] || 'Unknown artist';
+      const album = /<upnp:album>([^<]*)/.exec(a.EnqueuedURIMetaData || '')?.[1] || '';
+      const art = /<upnp:albumArtURI>([^<]*)/.exec(a.EnqueuedURIMetaData || '')?.[1] || '';
+      const isContainer = a.EnqueuedURI.startsWith('x-rincon-cpcontainer') || a.EnqueuedURI.startsWith('file:');
+      const tracks = isContainer ? [1, 2, 3, 4].map((n) => ({ title: `${title} – track ${n}`, artist: 'Various', album: title, duration: 200, uri: `${a.EnqueuedURI}#${n}` }))
+        : [{ title: title.replace(/&amp;/g, '&'), artist, album, art: art.replace(/&amp;/g, '&'), duration: 215, uri: a.EnqueuedURI }];
+      const pos = Number(a.DesiredFirstTrackNumberEnqueued) || 0;
+      const at = pos > 0 ? pos - 1 : s.queue.length;
+      s.queue.splice(at, 0, ...tracks);
+      return { FirstTrackNumberEnqueued: at + 1, NumTracksAdded: tracks.length, NewQueueLength: s.queue.length };
+    }
+    case 'Browse': return browse(s, a.ObjectID);
+    default: throw Object.assign(new Error(action), { code: 401 });
+  }
+}
+
+function art(label, color) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${color}"/><stop offset="1" stop-color="#111"/></linearGradient></defs><rect width="300" height="300" fill="url(#g)"/><circle cx="220" cy="80" r="50" fill="rgba(255,255,255,.15)"/><text x="20" y="270" font-family="sans-serif" font-size="26" font-weight="700" fill="#fff">${esc(label).slice(0, 18)}</text></svg>`;
+}
+const colorFor = (s) => COLORS[[...String(s)].reduce((a, c) => a + c.charCodeAt(0), 0) % COLORS.length];
+
+function speakerServer(s) {
+  return http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      if (req.url.startsWith('/xml/device_description.xml')) {
+        const services = ['AVTransport', 'RenderingControl'];
+        if (s.model === 'Connect' || s.model === 'Play:5') services.push('AudioIn');
+        if (s.model === 'Playbar') services.push('HTControl');
+        res.end(`<root><device><modelName>Sonos ${s.model}</modelName><modelNumber>S1</modelNumber><softwareVersion>57.19-41110</softwareVersion><serviceList>${services.map((x) => `<service><serviceType>urn:schemas-upnp-org:service:${x}:1</serviceType></service>`).join('')}</serviceList></device></root>`);
+        return;
+      }
+      if (req.url.startsWith('/getaa')) {
+        const u = new URL(req.url, 'http://x').searchParams.get('u') || 'Sonos';
+        res.writeHead(200, { 'Content-Type': 'image/svg+xml' });
+        res.end(art(decodeURIComponent(u).replace(/^.*%3a/, ''), colorFor(u)));
+        return;
+      }
+      const action = /#(\w+)"?$/.exec(req.headers.soapaction || '')?.[1];
+      const args = {};
+      const inner = /<u:\w+[^>]*>([\s\S]*)<\/u:\w+>/.exec(body)?.[1] || '';
+      inner.replace(/<(\w+)>([\s\S]*?)<\/\1>|<(\w+)\/>/g, (_, k, v, k2) => {
+        if (k) args[k] = v.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+        else args[k2] = '';
+      });
+      try {
+        const out = handle(s, action, args);
+        const xml = Object.entries(out).map(([k, v]) => `<${k}>${esc(v)}</${k}>`).join('');
+        res.writeHead(200, { 'Content-Type': 'text/xml' });
+        res.end(`<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:${action}Response xmlns:u="urn:x">${xml}</u:${action}Response></s:Body></s:Envelope>`);
+      } catch (e) {
+        res.writeHead(500, { 'Content-Type': 'text/xml' });
+        res.end(`<s:Envelope><s:Body><s:Fault><detail><UPnPError><errorCode>${e.code || 402}</errorCode></UPnPError></detail></s:Fault></s:Body></s:Envelope>`);
+      }
+    });
+  });
+}
+
+// ---- pretend Jellyfin on 127.0.0.30:8096 ----
+const JF_ALBUMS = [
+  ['Rumours', 'Fleetwood Mac', 1977], ['Random Access Memories', 'Daft Punk', 2013], ['Blue', 'Joni Mitchell', 1971],
+  ['In Rainbows', 'Radiohead', 2007], ['Currents', 'Tame Impala', 2015], ['Kind of Blue', 'Miles Davis', 1959],
+  ['Back to Black', 'Amy Winehouse', 2006], ['Hounds of Love', 'Kate Bush', 1985], ['Discovery', 'Daft Punk', 2001],
+  ['OK Computer', 'Radiohead', 1997], ['Melodrama', 'Lorde', 2017], ['Purple Rain', 'Prince', 1984],
+].map(([name, artist, year], i) => ({ Id: `alb${i}`, Name: name, AlbumArtist: artist, ProductionYear: year, Type: 'MusicAlbum', ImageTags: { Primary: 't' } }));
+function jfTracks(album) {
+  return [1, 2, 3, 4, 5, 6].map((n) => ({
+    Id: `${album.Id}-t${n}`, Name: `${album.Name} ${['Intro', 'Dreams', 'Second Hand News', 'Songbird', 'The Chain', 'Gold Dust Woman'][n - 1]}`,
+    Type: 'Audio', Album: album.Name, AlbumId: album.Id, AlbumArtist: album.AlbumArtist, Artists: [album.AlbumArtist], IndexNumber: n,
+    RunTimeTicks: (180 + n * 20) * 1e7, AlbumPrimaryImageTag: 't',
+    MediaSources: [{ Container: n % 2 ? 'flac' : 'mp3', MediaStreams: [{ Type: 'Audio', Codec: n % 2 ? 'flac' : 'mp3', SampleRate: n === 3 ? 96000 : 44100, BitDepth: n === 3 ? 24 : 16 }] }],
+  }));
+}
+function jellyfinServer() {
+  return http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://x');
+    const p = url.pathname;
+    const q = url.searchParams;
+    const json = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+    if (p.startsWith('/Items/') && p.endsWith('/Images/Primary')) {
+      const id = p.split('/')[2];
+      const a = JF_ALBUMS.find((x) => x.Id === id) || { Name: id };
+      res.writeHead(200, { 'Content-Type': 'image/svg+xml' });
+      res.end(art(a.Name, colorFor(a.Name)));
+      return;
+    }
+    if (req.headers['x-emby-token'] !== 'test-key') { res.writeHead(401); res.end(); return; }
+    if (p === '/System/Info') return json({ ServerName: 'mock-jellyfin', Version: '10.10.7' });
+    if (p === '/Users') return json([{ Id: 'u1', Name: 'russell', Policy: { IsAdministrator: true } }]);
+    if (p === '/Artists/AlbumArtists' || p === '/Artists') {
+      const names = [...new Set(JF_ALBUMS.map((a) => a.AlbumArtist))].filter((n) => !q.get('SearchTerm') || n.toLowerCase().includes(q.get('SearchTerm').toLowerCase()));
+      return json({ Items: names.map((n, i) => ({ Id: `art${i}`, Name: n, Type: 'MusicArtist' })), TotalRecordCount: names.length });
+    }
+    let m = /^\/Users\/u1\/Items\/(.+)$/.exec(p);
+    if (m) {
+      const id = m[1];
+      const a = JF_ALBUMS.find((x) => x.Id === id);
+      if (a) return json(a);
+      if (id.startsWith('art')) return json({ Id: id, Name: 'Artist', Type: 'MusicArtist' });
+      if (id === 'pl1') return json({ Id: 'pl1', Name: 'Sunday Morning', Type: 'Playlist', ImageTags: { Primary: 't' } });
+      const t = JF_ALBUMS.flatMap(jfTracks).find((x) => x.Id === id);
+      return json(t || {});
+    }
+    if (p === '/Users/u1/Items') {
+      const types = q.get('IncludeItemTypes') || '';
+      const term = (q.get('SearchTerm') || '').toLowerCase();
+      if (q.get('ParentId')) return json({ Items: jfTracks(JF_ALBUMS.find((a) => a.Id === q.get('ParentId'))), TotalRecordCount: 6 });
+      let items = [];
+      if (types.includes('MusicAlbum')) items.push(...JF_ALBUMS);
+      if (types.includes('Playlist')) items.push({ Id: 'pl1', Name: 'Sunday Morning', Type: 'Playlist', ChildCount: 12, ImageTags: { Primary: 't' } });
+      if (types === 'Audio' || types.includes('Audio,')) items.push(...JF_ALBUMS.slice(0, 3).flatMap(jfTracks));
+      if (term) items = items.filter((x) => `${x.Name} ${x.AlbumArtist}`.toLowerCase().includes(term));
+      return json({ Items: items, TotalRecordCount: items.length });
+    }
+    if (p === '/Playlists/pl1/Items') return json({ Items: jfTracks(JF_ALBUMS[1]) });
+    res.writeHead(404); res.end();
+  });
+}
+
+// ---- pretend Last.fm ----
+export const lastfmMock = { down: false, scrobbles: [], nowPlaying: [], secret: 'lfm-secret' };
+function lastfm(req, res, url, body, json) {
+  const p = Object.fromEntries(req.method === 'POST' ? new URLSearchParams(body) : url.searchParams);
+  if (lastfmMock.down) { res.writeHead(503); res.end('{"error":16,"message":"Service temporarily unavailable"}'); return; }
+  if (p.api_sig) {
+    const base = Object.keys(p).filter((k) => k !== 'format' && k !== 'api_sig').sort().map((k) => k + p[k]).join('');
+    const sig = crypto.createHash('md5').update(base + lastfmMock.secret, 'utf8').digest('hex');
+    if (sig !== p.api_sig) return json({ error: 13, message: 'Invalid method signature supplied' });
+  }
+  switch (p.method) {
+    case 'auth.getToken': return json({ token: 'tok123' });
+    case 'auth.getSession': return json({ session: { name: 'russell', key: 'sess456', subscriber: 0 } });
+    case 'track.updateNowPlaying': lastfmMock.nowPlaying.push(p); return json({ nowplaying: {} });
+    case 'track.scrobble': {
+      for (let i = 0; p[`artist[${i}]`]; i++) lastfmMock.scrobbles.push({ artist: p[`artist[${i}]`], track: p[`track[${i}]`], album: p[`album[${i}]`], timestamp: Number(p[`timestamp[${i}]`]) });
+      return json({ scrobbles: { '@attr': { accepted: 1, ignored: 0 } } });
+    }
+    case 'artist.getInfo': return json({ artist: { name: p.artist, url: 'https://www.last.fm/music/x', stats: { listeners: '3400000', playcount: '250000000' }, tags: { tag: [{ name: 'rock' }, { name: 'classic rock' }, { name: '70s' }] }, similar: { artist: [{ name: 'Stevie Nicks' }, { name: 'Eagles' }] }, bio: { content: `${p.artist} are a British-American rock band formed in London in 1967. They have sold more than 120 million records worldwide, making them one of the best-selling bands of all time.\n\nThe band's best-known line-up featured Mick Fleetwood, John McVie, Christine McVie, Lindsey Buckingham and Stevie Nicks. <a href="x">Read more on Last.fm</a>. User-contributed text is available under the Creative Commons.` } } });
+    case 'album.getInfo': return json({ album: { name: p.album, url: 'https://www.last.fm/music/x/y', listeners: '1500000', playcount: '60000000', tags: { tag: [{ name: 'albums I own' }, { name: 'soft rock' }] }, wiki: { published: '01 Jan 2009', content: `${p.album} is the eleventh studio album by ${p.artist}. Largely recorded in California in 1976, it was released in February 1977 and became one of the best-selling albums of all time.` } } });
+    default: return json({ error: 3, message: 'Invalid method' });
+  }
+}
+
+// ---- pretend Apple search API, Wikipedia and Last.fm on 127.0.0.31:8080 ----
+function itunesServer() {
+  return http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://x');
+    const json = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+    let body = '';
+    for await (const c of req) body += c;
+    if (url.pathname === '/2.0/') return lastfm(req, res, url, body, json);
+    if (url.pathname.startsWith('/api/rest_v1/page/summary/')) {
+      const t = decodeURIComponent(url.pathname.split('/').pop()).replace(/_/g, ' ');
+      return json({ type: 'standard', title: t, description: 'rock band', extract: `${t} is a rock band (from Wikipedia).`, content_urls: { desktop: { page: 'https://en.wikipedia.org/wiki/x' } } });
+    }
+    const albumRow = (i, name) => ({ wrapperType: 'collection', collectionType: 'Album', collectionId: 900 + i, collectionName: name, artistName: 'Fleetwood Mac', artistId: 77, artworkUrl100: `http://127.0.0.11:1400/getaa?u=${encodeURIComponent(name)}&x=/100x100bb.jpg`, releaseDate: `${1975 + i}-01-01`, trackCount: 11 });
+    const songRow = (i, name) => ({ wrapperType: 'track', kind: 'song', trackId: 5000 + i, trackName: name, artistName: 'Fleetwood Mac', collectionName: 'Rumours', collectionId: 900, artworkUrl100: albumRow(0, 'Rumours').artworkUrl100, trackTimeMillis: 210000 + i * 1000 });
+    if (url.pathname === '/search') {
+      const e = url.searchParams.get('entity');
+      if (e === 'song') return json({ results: ['Dreams', 'Go Your Own Way', 'The Chain', 'Everywhere', 'Landslide', 'Rhiannon'].map((n, i) => songRow(i, n)) });
+      if (e === 'album') return json({ results: ['Rumours', 'Tusk', 'Tango in the Night', 'Mirage', 'Fleetwood Mac'].map((n, i) => albumRow(i, n)) });
+      return json({ results: [{ wrapperType: 'artist', artistId: 77, artistName: 'Fleetwood Mac', primaryGenreName: 'Rock' }] });
+    }
+    if (url.pathname === '/lookup') {
+      const id = Number(url.searchParams.get('id'));
+      if (id === 77) return json({ results: [{ wrapperType: 'artist', artistId: 77, artistName: 'Fleetwood Mac' }, ...['Rumours', 'Tusk', 'Mirage'].map((n, i) => albumRow(i, n))] });
+      return json({ results: [albumRow(id - 900, 'Rumours'), ...['Second Hand News', 'Dreams', 'Never Going Back Again', "Don't Stop", 'Go Your Own Way', 'Songbird'].map((n, i) => songRow(i, n))] });
+    }
+    if (url.pathname.includes('most-played')) {
+      return json({ feed: { results: ['Rumours', 'Tusk', 'Abbey Road', 'Thriller', 'Nevermind', 'Blue Lines', 'Dummy', 'Ágætis byrjun'].map((n, i) => ({ id: String(900 + i), name: n, artistName: ['Fleetwood Mac', 'Fleetwood Mac', 'The Beatles', 'Michael Jackson', 'Nirvana', 'Massive Attack', 'Portishead', 'Sigur Rós'][i], artworkUrl100: `http://127.0.0.11:1400/getaa?u=${encodeURIComponent(n)}&x=/100x100bb.jpg` })) } });
+    }
+    res.writeHead(404); res.end();
+  });
+}
+
+export async function startMock() {
+  const servers = [];
+  for (const s of speakers) {
+    const srv = speakerServer(s);
+    await new Promise((r) => srv.listen(1400, s.ip, r));
+    servers.push(srv);
+  }
+  const jf = jellyfinServer();
+  await new Promise((r) => jf.listen(8096, '127.0.0.30', r));
+  const it = itunesServer();
+  await new Promise((r) => it.listen(8080, '127.0.0.31', r));
+  servers.push(jf, it);
+  return () => servers.forEach((x) => x.close());
+}
+
+if (process.argv[1] && process.argv[1].endsWith('mock-sonos.js')) {
+  startMock().then(() => console.log(`Mock Sonos speakers on ${speakers.map((s) => s.ip).join(', ')}; Jellyfin on 127.0.0.30:8096 (key test-key)`));
+}
