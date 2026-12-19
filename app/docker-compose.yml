@@ -19,6 +19,10 @@ services:
       APPLE_MUSIC_COUNTRY: "GB"
       LASTFM_API_KEY: ""         # or set Last.fm up in the app's Settings
       LASTFM_SECRET: ""
+      # Your own Apple Music library (or set it up in Settings):
+      APPLE_TEAM_ID: ""
+      APPLE_KEY_ID: ""
+      APPLE_KEY_FILE: ""         # e.g. /data/apple-musickit.p8
       TZ: "Europe/London"
     volumes:
       - ./data:/data
