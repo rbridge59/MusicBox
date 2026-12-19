@@ -311,6 +311,10 @@ test('a failed play keeps the room\'s queue, and library shortcuts are hidden', 
   await assert.rejects(post('/api/sonos-playlists/play', { group: BEDROOM, id: lists.items.find((p) => p.title === 'Broken').id }));
   const afterFail = await get(`/api/queue?group=${BEDROOM}`);
   assert.deepEqual(afterFail.items.map((t) => t.title), before.items.map((t) => t.title));
+  // Added fine but nothing will start (UPnP 701): the old queue still survives.
+  await assert.rejects(post('/api/sonos-playlists/play', { group: BEDROOM, id: lists.items.find((p) => p.title === 'Unsigned').id }), /isn't signed in/);
+  const after701 = await get(`/api/queue?group=${BEDROOM}`);
+  assert.deepEqual(after701.items.map((t) => t.title), before.items.map((t) => t.title));
   // A working play replaces the old queue completely.
   await post('/api/sonos-playlists/play', { group: BEDROOM, id: lists.items.find((p) => p.title === 'Party').id });
   const replaced = await get(`/api/queue?group=${BEDROOM}`);

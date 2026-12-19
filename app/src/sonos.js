@@ -585,16 +585,24 @@ export class SonosSystem extends EventEmitter {
       const oldLength = await this.queueLength(host);
       const first = await this.addToQueue(host, items[0].uri, items[0].metadata);
       if (!first.added) throw new SoapError(`${this.roomName(id)} couldn't add this to its queue`, '', 502);
+      // Queue everything up to the chosen track (keeps album order).
+      for (let i = 1; i <= k; i++) await this.addToQueue(host, items[i].uri, items[i].metadata);
+      const startAt = (first.first || oldLength + 1) + k;
+      await soap(host, 'AVTransport', 'SetAVTransportURI', { InstanceID: 0, CurrentURI: `x-rincon-queue:${id}#0`, CurrentURIMetaData: '' });
+      await soap(host, 'AVTransport', 'Seek', { InstanceID: 0, Unit: 'TRACK_NR', Target: startAt }).catch(() => {});
+      try {
+        await this.startPlaying(id, host);
+      } catch (e) {
+        // Nothing would start: take the new tracks back out so the old queue is as it was.
+        const added = await this.queueLength(host) - oldLength;
+        if (added > 0) await soap(host, 'AVTransport', 'RemoveTrackRangeFromQueue', { InstanceID: 0, UpdateID: 0, StartingIndex: oldLength + 1, NumberOfTracks: added }).catch(() => {});
+        throw e;
+      }
+      // Playing now, so the old tracks in front can go.
       if (oldLength > 0) {
         await soap(host, 'AVTransport', 'RemoveTrackRangeFromQueue', { InstanceID: 0, UpdateID: 0, StartingIndex: 1, NumberOfTracks: oldLength })
           .catch(async () => { for (let i = oldLength; i >= 1; i--) await soap(host, 'AVTransport', 'RemoveTrackFromQueue', { InstanceID: 0, ObjectID: `Q:0/1`, UpdateID: 0 }); });
       }
-      // Queue everything up to the chosen track (keeps album order),
-      // start playing, then add the rest in the background.
-      for (let i = 1; i <= k; i++) await this.addToQueue(host, items[i].uri, items[i].metadata);
-      await soap(host, 'AVTransport', 'SetAVTransportURI', { InstanceID: 0, CurrentURI: `x-rincon-queue:${id}#0`, CurrentURIMetaData: '' });
-      await soap(host, 'AVTransport', 'Seek', { InstanceID: 0, Unit: 'TRACK_NR', Target: k + 1 }).catch(() => {});
-      await this.startPlaying(id, host);
       this.afterAction(id);
       (async () => {
         for (const it of items.slice(k + 1)) {

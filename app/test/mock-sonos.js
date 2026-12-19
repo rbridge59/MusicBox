@@ -69,8 +69,9 @@ function browse(s, objectId) {
     n = FAVS.length;
   } else if (objectId === 'SQ:') {
     items = '<container id="SQ:1" parentID="SQ:" restricted="true"><dc:title>Party</dc:title><res protocolInfo="file:*:audio/mpegurl:*">file:///jffs/settings/savedqueues.rsq#1</res><upnp:class>object.container.playlistContainer</upnp:class></container>'
-      + '<container id="SQ:2" parentID="SQ:" restricted="true"><dc:title>Broken</dc:title><res protocolInfo="file:*:audio/mpegurl:*">file:///missing/savedqueues.rsq#2</res><upnp:class>object.container.playlistContainer</upnp:class></container>';
-    n = 2;
+      + '<container id="SQ:2" parentID="SQ:" restricted="true"><dc:title>Broken</dc:title><res protocolInfo="file:*:audio/mpegurl:*">file:///missing/savedqueues.rsq#2</res><upnp:class>object.container.playlistContainer</upnp:class></container>'
+      + '<container id="SQ:3" parentID="SQ:" restricted="true"><dc:title>Unsigned</dc:title><res protocolInfo="file:*:audio/mpegurl:*">file:///wontplay/savedqueues.rsq#3</res><upnp:class>object.container.playlistContainer</upnp:class></container>';
+    n = 3;
   } else if (objectId === 'Q:0') {
     items = s.queue.map((t, i) => trackDidl(t, s.ip).replace(/^<DIDL-Lite[^>]*>|<\/DIDL-Lite>$/g, '').replace('id="-1"', `id="Q:0/${i + 1}"`)).join('');
     n = s.queue.length;
@@ -118,7 +119,9 @@ function handle(s, action, a) {
       if (p > t.duration) { c.track = c.track % c.queue.length + 1; c.pos = 0; c.startedAt = Date.now(); p = 0; }
       return { Track: c.track, TrackDuration: hms(t.duration), RelTime: hms(p), TrackURI: t.uri, TrackMetaData: trackDidl(t, c.ip) };
     }
-    case 'Play': s.state = 'PLAYING'; s.startedAt = Date.now(); return {};
+    case 'Play':
+      if (String(s.queue[s.track - 1]?.uri || '').includes('wontplay')) throw Object.assign(new Error(action), { code: 701 });
+      s.state = 'PLAYING'; s.startedAt = Date.now(); return {};
     case 'Pause': case 'Stop': s.pos = now(s); s.state = action === 'Stop' ? 'STOPPED' : 'PAUSED_PLAYBACK'; return {};
     case 'Next': s.track = Math.min(s.queue.length, s.track + 1); s.pos = 0; s.startedAt = Date.now(); return {};
     case 'Previous': s.track = Math.max(1, s.track - 1); s.pos = 0; s.startedAt = Date.now(); return {};
@@ -148,7 +151,12 @@ function handle(s, action, a) {
       return {};
     case 'RemoveAllTracksFromQueue': s.queue = []; return {};
     case 'RemoveTrackFromQueue': s.queue.splice(Number(a.ObjectID.split('/')[1]) - 1, 1); return {};
-    case 'RemoveTrackRangeFromQueue': s.queue.splice(Number(a.StartingIndex) - 1, Number(a.NumberOfTracks)); return {};
+    case 'RemoveTrackRangeFromQueue': {
+      const from = Number(a.StartingIndex); const n = Number(a.NumberOfTracks);
+      s.queue.splice(from - 1, n);
+      if (s.track >= from + n) s.track -= n;
+      return {};
+    }
     case 'AddURIToQueue': {
       if (a.EnqueuedURI.includes('/missing/')) throw Object.assign(new Error(action), { code: 714 });
       const title = /<dc:title>([^<]*)/.exec(a.EnqueuedURIMetaData || '')?.[1] || a.EnqueuedURI;
