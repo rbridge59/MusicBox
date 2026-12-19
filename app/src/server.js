@@ -11,6 +11,8 @@ import { Jellyfin } from './jellyfin.js';
 import { escapeXml } from './xml.js';
 import { LastFm } from './lastfm.js';
 import { Info } from './info.js';
+import { History } from './history.js';
+import { EndlessMix } from './endless.js';
 import crypto from 'node:crypto';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -86,7 +88,14 @@ const apple = new AppleMusic(config);
 const jellyfin = new Jellyfin(config);
 const lastfm = new LastFm({ getConfig: config, saveConfig, dataDir: DATA_DIR, log });
 const info = new Info({ lastfm, getConfig: config, log });
-sonos.on('change', () => { try { lastfm.observe(sonos.snapshot().groups); } catch (e) { log.warn(`scrobble: ${e.message}`); } });
+const history = new History({ dataDir: DATA_DIR, log });
+const endless = new EndlessMix({ sonos, apple, jellyfin, lastfm, history, dataDir: DATA_DIR, log });
+sonos.on('change', () => {
+  const snap = sonos.snapshot();
+  try { lastfm.observe(snap.groups); } catch (e) { log.warn(`scrobble: ${e.message}`); }
+  try { history.observe(snap.groups, snap.players, sonos.status); } catch (e) { log.warn(`history: ${e.message}`); }
+  endless.check().catch(() => {});
+});
 
 // ---------- collections (your own groupings of albums from any source) ----------
 const COLL_FILE = path.join(DATA_DIR, 'collections.json');
@@ -109,7 +118,9 @@ const clients = new Set();
 let lastPayload = '';
 let pending = null;
 function stateJson() {
-  return JSON.stringify({ ...sonos.snapshot(), jellyfin: jellyfin.configured, title: config().title });
+  const snap = sonos.snapshot();
+  snap.groups.forEach((g) => { g.endless = endless.enabled(g.id); });
+  return JSON.stringify({ ...snap, jellyfin: jellyfin.configured, title: config().title });
 }
 function broadcast() {
   if (pending) return;
@@ -246,7 +257,7 @@ route('GET', '/api/apple/search', async ({ query }) => apple.search(query.get('q
 route('GET', '/api/apple/top', async () => ({ items: await apple.top() }));
 route('GET', '/api/apple/album/:id', async ({ params }) => apple.album(params.id));
 route('GET', '/api/apple/artist/:id', async ({ params }) => apple.artist(params.id));
-route('POST', '/api/apple/play', async ({ body }) => {
+async function playApple(body) {
   const account = await sonos.detectAppleAccount();
   let items;
   let start = Number(body.start) || 0;
@@ -262,7 +273,8 @@ route('POST', '/api/apple/play', async ({ body }) => {
     items = [apple.sonosItem('song', body.id, body.title, account)];
   }
   return sonos.playItems(body.group, items, body.mode || 'now', start);
-});
+}
+route('POST', '/api/apple/play', async ({ body }) => playApple(body));
 
 // Jellyfin
 route('GET', '/api/jellyfin/albums', async ({ query }) => jellyfin.albums({ start: Number(query.get('start')) || 0, sort: query.get('sort') || 'recent' }));
@@ -272,12 +284,13 @@ route('GET', '/api/jellyfin/album/:id', async ({ params }) => jellyfin.album(par
 route('GET', '/api/jellyfin/artist/:id', async ({ params }) => jellyfin.artist(params.id));
 route('GET', '/api/jellyfin/playlist/:id', async ({ params }) => jellyfin.playlist(params.id));
 route('GET', '/api/jellyfin/search', async ({ query }) => jellyfin.search(query.get('q') || ''));
-route('POST', '/api/jellyfin/play', async ({ body }) => {
+async function playJellyfin(body) {
   let tracks = await jellyfin.tracksFor(body.type, body.id);
   let start = Number(body.start) || 0;
   if (body.shuffle) { tracks = shuffled(tracks); start = 0; }
   return sonos.playItems(body.group, tracks.map((t) => jellyfin.sonosItem(t)), body.mode || 'now', start);
-});
+}
+route('POST', '/api/jellyfin/play', async ({ body }) => playJellyfin(body));
 route('POST', '/api/jellyfin/test', async () => jellyfin.test());
 
 // Settings
@@ -371,6 +384,106 @@ route('POST', '/api/collections/:id/remove', async ({ params, body }) => {
 route('GET', '/api/collections-for', async ({ query }) => ({
   ids: collections.filter((c) => c.albums.some((a) => a.id === query.get('id') && a.source === query.get('source'))).map((c) => c.id),
 }));
+
+// My Flow, statistics, Endless Mix
+const strip = ({ uri, ...e }) => e;
+function flowItems(id) {
+  const f = history.flows().find((x) => x.id === id);
+  if (!f) throw Object.assign(new Error('That mix is empty right now'), { status: 404 });
+  return f;
+}
+async function playFlow(body) {
+  const f = flowItems(body.id);
+  let items = f.items;
+  let start = Number(body.start) || 0;
+  if (body.shuffle) { items = shuffled(items); start = 0; }
+  await sonos.detectAppleAccount();
+  return sonos.playItems(body.group, items.map((e) => endless.replayItem(e)), body.mode || 'now', start);
+}
+route('GET', '/api/flow', async () => ({
+  insights: history.insights(),
+  flows: history.flows().map((f) => ({ type: 'flow', source: 'flow', id: f.id, title: f.title, subtitle: f.subtitle, art: f.art, count: f.items.length })),
+  quick: quick,
+}));
+route('GET', '/api/flow/:id', async ({ params }) => {
+  const f = flowItems(decodeURIComponent(params.id));
+  return { id: f.id, title: f.title, subtitle: f.subtitle, art: f.art[0] || '', items: f.items.map((e) => ({ ...strip(e), type: 'song', source: 'flow' })) };
+});
+route('POST', '/api/flow/play', async ({ body }) => playFlow(body));
+route('GET', '/api/stats', async ({ query }) => history.stats({ range: query.get('range') || '30d', room: query.get('room') || '' }));
+route('POST', '/api/endless', async ({ body }) => {
+  endless.set(sonos.coordinatorFor(body.group), !!body.on);
+  broadcast();
+  return { ok: true, on: !!body.on };
+});
+
+// Quick Play: pinned tiles that start playing with one tap.
+const QUICK_FILE = path.join(DATA_DIR, 'quickplay.json');
+let quick = [];
+try { quick = JSON.parse(fs.readFileSync(QUICK_FILE, 'utf8')); } catch {}
+function saveQuick() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(`${QUICK_FILE}.tmp`, JSON.stringify(quick, null, 2));
+  fs.renameSync(`${QUICK_FILE}.tmp`, QUICK_FILE);
+}
+route('GET', '/api/quickplay', async () => ({ items: quick }));
+route('POST', '/api/quickplay/add', async ({ body }) => {
+  const t = body.tile || {};
+  const kinds = ['favourite', 'sonosplaylist', 'album', 'playlist', 'artist', 'flow', 'collection'];
+  if (!kinds.includes(t.type) || !t.id) throw Object.assign(new Error('Can\'t pin that'), { status: 400 });
+  const id = `${t.source}:${t.type}:${t.id}`;
+  if (!quick.find((q) => q.id === id)) {
+    quick.push({ id, type: t.type, source: t.source, ref: String(t.id), title: String(t.title || ''), subtitle: String(t.artist || t.subtitle || ''), art: Array.isArray(t.art) ? t.art[0] || '' : String(t.art || '') });
+    saveQuick();
+  }
+  return { ok: true, items: quick };
+});
+route('POST', '/api/quickplay/remove', async ({ body }) => { quick = quick.filter((q) => q.id !== body.id); saveQuick(); return { ok: true, items: quick }; });
+route('POST', '/api/quickplay/move', async ({ body }) => {
+  const i = quick.findIndex((q) => q.id === body.id);
+  const j = i + (body.dir < 0 ? -1 : 1);
+  if (i >= 0 && j >= 0 && j < quick.length) { [quick[i], quick[j]] = [quick[j], quick[i]]; saveQuick(); }
+  return { ok: true, items: quick };
+});
+route('POST', '/api/quickplay/play', async ({ body }) => {
+  const q = quick.find((x) => x.id === body.id);
+  if (!q) throw Object.assign(new Error('Tile not found'), { status: 404 });
+  const base = { group: body.group, mode: 'now', shuffle: !!body.shuffle, id: q.ref, type: q.type, title: q.title };
+  if (q.type === 'favourite') {
+    if (!favCache.find((f) => f.id === q.ref)) favCache = await sonos.favourites();
+    const fav = favCache.find((f) => f.id === q.ref) || favCache.find((f) => f.title === q.title);
+    if (!fav) throw Object.assign(new Error('That favourite is no longer in Sonos'), { status: 404 });
+    return sonos.playFavourite(body.group, fav, 'now');
+  }
+  if (q.type === 'sonosplaylist') {
+    const pl = (await sonos.playlists()).find((p) => p.id === q.ref);
+    if (!pl) throw Object.assign(new Error('Playlist not found'), { status: 404 });
+    return sonos.playItems(body.group, [{ uri: pl.uri, metadata: playlistMetadata(pl.id, pl.title) }], 'now');
+  }
+  if (q.type === 'flow') return playFlow(base);
+  if (q.type === 'collection') return playCollection(body.group, q.ref, !!body.shuffle);
+  if (q.source === 'apple') {
+    if (q.type === 'artist') {
+      const a = await apple.artist(q.ref);
+      if (!a.items[0]) throw Object.assign(new Error('No albums found'), { status: 404 });
+      return playApple({ ...base, type: 'album', id: a.items[0].id, shuffle: true });
+    }
+    return playApple(base);
+  }
+  return playJellyfin(base);
+});
+
+async function playCollection(group, id, shuffle) {
+  const c = findColl(id);
+  let items = [];
+  for (const a of [...c.albums].sort(byReleased)) {
+    if (a.source === 'apple') items.push(apple.sonosItem('album', a.id, a.title, await sonos.detectAppleAccount()));
+    else { try { items.push(...(await jellyfin.tracksFor('album', a.id)).map((t) => jellyfin.sonosItem(t))); } catch {} }
+  }
+  if (shuffle) items = shuffled(items);
+  return sonos.playItems(group, items, 'now');
+}
+route('POST', '/api/collections/:id/play', async ({ params, body }) => playCollection(body.group, params.id, !!body.shuffle));
 
 route('POST', '/api/rediscover', async () => { await sonos.refreshTopology(true); return { ok: true }; });
 
