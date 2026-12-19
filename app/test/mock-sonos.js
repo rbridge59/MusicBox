@@ -58,17 +58,20 @@ const FAVS = [
   { title: 'Rumours', desc: 'Apple Music album', uri: 'x-rincon-cpcontainer:0004206calbum%3a1440656471', cls: 'object.container.album.musicAlbum', color: 0 },
   { title: 'Classic FM', desc: 'TuneIn', uri: 'x-sonosapi-stream:s8439?sid=254&flags=8224&sn=0', cls: 'object.item.audioItem.audioBroadcast', color: 5 },
   { title: 'Friday Night Mix', desc: 'Apple Music playlist', uri: 'x-rincon-cpcontainer:1006206cplaylist%3apl.def?sid=204&flags=8300&sn=3', cls: 'object.container.playlistContainer', color: 6 },
+  { title: 'Folders', desc: 'From Music Library', uri: '', cls: 'object.container', color: 2, type: 'shortcut' },
 ];
 
 function browse(s, objectId) {
   let items = '';
   let n = 0;
   if (objectId === 'FV:2') {
-    items = FAVS.map((f, i) => `<item id="FV:2/${i}" parentID="FV:2" restricted="false"><dc:title>${esc(f.title)}</dc:title><upnp:class>object.itemobject.item.sonos-favorite</upnp:class><r:ordinal>${i}</r:ordinal><res protocolInfo="x:*:*:*">${esc(f.uri)}</res><upnp:albumArtURI>/getaa?s=1&amp;u=${encodeURIComponent(f.title)}</upnp:albumArtURI><r:type>instantPlay</r:type><r:description>${esc(f.desc)}</r:description><r:resMD>${esc(`<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="x" parentID="y" restricted="true"><dc:title>${esc(f.title)}</dc:title><upnp:class>${f.cls}</upnp:class><desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">SA_RINCON52231_X_#Svc52231-0-Token</desc></item></DIDL-Lite>`)}</r:resMD></item>`).join('');
+    items = FAVS.map((f, i) => `<item id="FV:2/${i}" parentID="FV:2" restricted="false"><dc:title>${esc(f.title)}</dc:title><upnp:class>object.itemobject.item.sonos-favorite</upnp:class><r:ordinal>${i}</r:ordinal><res protocolInfo="x:*:*:*">${esc(f.uri)}</res><upnp:albumArtURI>/getaa?s=1&amp;u=${encodeURIComponent(f.title)}</upnp:albumArtURI><r:type>${f.type || 'instantPlay'}</r:type><r:description>${esc(f.desc)}</r:description><r:resMD>${esc(`<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="x" parentID="y" restricted="true"><dc:title>${esc(f.title)}</dc:title><upnp:class>${f.cls}</upnp:class><desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">SA_RINCON52231_X_#Svc52231-0-Token</desc></item></DIDL-Lite>`)}</r:resMD></item>`).join('');
     n = FAVS.length;
   } else if (objectId === 'SQ:') {
-    items = '<container id="SQ:1" parentID="SQ:" restricted="true"><dc:title>Party</dc:title><res protocolInfo="file:*:audio/mpegurl:*">file:///jffs/settings/savedqueues.rsq#1</res><upnp:class>object.container.playlistContainer</upnp:class></container>';
-    n = 1;
+    items = '<container id="SQ:1" parentID="SQ:" restricted="true"><dc:title>Party</dc:title><res protocolInfo="file:*:audio/mpegurl:*">file:///jffs/settings/savedqueues.rsq#1</res><upnp:class>object.container.playlistContainer</upnp:class></container>'
+      + '<container id="SQ:2" parentID="SQ:" restricted="true"><dc:title>Broken</dc:title><res protocolInfo="file:*:audio/mpegurl:*">file:///missing/savedqueues.rsq#2</res><upnp:class>object.container.playlistContainer</upnp:class></container>'
+      + '<container id="SQ:3" parentID="SQ:" restricted="true"><dc:title>Unsigned</dc:title><res protocolInfo="file:*:audio/mpegurl:*">file:///wontplay/savedqueues.rsq#3</res><upnp:class>object.container.playlistContainer</upnp:class></container>';
+    n = 3;
   } else if (objectId === 'Q:0') {
     items = s.queue.map((t, i) => trackDidl(t, s.ip).replace(/^<DIDL-Lite[^>]*>|<\/DIDL-Lite>$/g, '').replace('id="-1"', `id="Q:0/${i + 1}"`)).join('');
     n = s.queue.length;
@@ -116,7 +119,9 @@ function handle(s, action, a) {
       if (p > t.duration) { c.track = c.track % c.queue.length + 1; c.pos = 0; c.startedAt = Date.now(); p = 0; }
       return { Track: c.track, TrackDuration: hms(t.duration), RelTime: hms(p), TrackURI: t.uri, TrackMetaData: trackDidl(t, c.ip) };
     }
-    case 'Play': s.state = 'PLAYING'; s.startedAt = Date.now(); return {};
+    case 'Play':
+      if (String(s.queue[s.track - 1]?.uri || '').includes('wontplay')) throw Object.assign(new Error(action), { code: 701 });
+      s.state = 'PLAYING'; s.startedAt = Date.now(); return {};
     case 'Pause': case 'Stop': s.pos = now(s); s.state = action === 'Stop' ? 'STOPPED' : 'PAUSED_PLAYBACK'; return {};
     case 'Next': s.track = Math.min(s.queue.length, s.track + 1); s.pos = 0; s.startedAt = Date.now(); return {};
     case 'Previous': s.track = Math.max(1, s.track - 1); s.pos = 0; s.startedAt = Date.now(); return {};
@@ -146,7 +151,14 @@ function handle(s, action, a) {
       return {};
     case 'RemoveAllTracksFromQueue': s.queue = []; return {};
     case 'RemoveTrackFromQueue': s.queue.splice(Number(a.ObjectID.split('/')[1]) - 1, 1); return {};
+    case 'RemoveTrackRangeFromQueue': {
+      const from = Number(a.StartingIndex); const n = Number(a.NumberOfTracks);
+      s.queue.splice(from - 1, n);
+      if (s.track >= from + n) s.track -= n;
+      return {};
+    }
     case 'AddURIToQueue': {
+      if (a.EnqueuedURI.includes('/missing/')) throw Object.assign(new Error(action), { code: 714 });
       const title = /<dc:title>([^<]*)/.exec(a.EnqueuedURIMetaData || '')?.[1] || a.EnqueuedURI;
       const artist = /<dc:creator>([^<]*)/.exec(a.EnqueuedURIMetaData || '')?.[1] || 'Unknown artist';
       const album = /<upnp:album>([^<]*)/.exec(a.EnqueuedURIMetaData || '')?.[1] || '';

@@ -75,6 +75,7 @@ export function parseDidl(didl) {
       radioShow: tag(x, 'radioShowMd'),
       resMD: r ? unescapeXml(r) : '',
       desc: tag(x, 'description'),
+      type: tag(x, 'type'),
     };
   });
 }

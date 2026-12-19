@@ -28,7 +28,17 @@ export class SoapError extends Error {
   }
 }
 
-export async function soap(host, service, action, args = {}, timeoutMs = 6000) {
+// Queue changes on S1 speakers can take a long time for big playlists or
+// whole library folders, so those calls get much longer to answer.
+const SLOW_ACTIONS = {
+  AddURIToQueue: 60000,
+  AddMultipleURIsToQueue: 60000,
+  RemoveAllTracksFromQueue: 30000,
+  SetAVTransportURI: 30000,
+  Browse: 20000,
+};
+
+export async function soap(host, service, action, args = {}, timeoutMs) {
   const [path, urn] = SERVICES[service];
   const body = Object.entries(args).map(([k, v]) => `<${k}>${escapeXml(v)}</${k}>`).join('');
   const envelope = '<?xml version="1.0" encoding="utf-8"?>'
@@ -38,7 +48,12 @@ export async function soap(host, service, action, args = {}, timeoutMs = 6000) {
     method: 'POST',
     headers: { 'Content-Type': 'text/xml; charset="utf-8"', SOAPACTION: `"${urn}#${action}"` },
     body: envelope,
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: AbortSignal.timeout(timeoutMs ?? SLOW_ACTIONS[action] ?? 15000),
+  }).catch((err) => {
+    if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+      throw new SoapError(`The speaker at ${host} took too long to answer (${action})`, '', 504);
+    }
+    throw new SoapError(`Couldn't reach the speaker at ${host} (${action})`, '', 502);
   });
   const text = await res.text();
   if (!res.ok) {
@@ -503,11 +518,41 @@ export class SonosSystem extends EventEmitter {
     await soap(host, 'AVTransport', 'Play', { InstanceID: 0, Speed: 1 });
   }
 
+  roomName(id) {
+    return this.groups.find((g) => g.coordinator === id)?.name || this.players.get(id)?.name || 'The speaker';
+  }
+
+  async queueLength(host) {
+    try {
+      const r = await soap(host, 'ContentDirectory', 'Browse', {
+        ObjectID: 'Q:0', BrowseFlag: 'BrowseDirectChildren', Filter: 'dc:title', StartingIndex: 0, RequestedCount: 1, SortCriteria: '',
+      });
+      return Number(r.TotalMatches) || 0;
+    } catch { return 0; }
+  }
+
+  // Play, and if the current track can't start (UPnP 701, e.g. a track from a
+  // service that's no longer signed in), skip forward a few tracks.
+  async startPlaying(id, host) {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        await soap(host, 'AVTransport', 'Play', { InstanceID: 0, Speed: 1 });
+        return;
+      } catch (e) {
+        if (String(e.code) !== '701' || attempt === 3) {
+          if (String(e.code) === '701') throw new SoapError(`${this.roomName(id)} couldn't start this. Its tracks may be from a music service that isn't signed in on Sonos.`, '701', 502);
+          throw e;
+        }
+        await soap(host, 'AVTransport', 'Next', { InstanceID: 0 }).catch(() => {});
+      }
+    }
+  }
+
   async addToQueue(host, uri, metadata, asNext = false, position = 0) {
     const r = await soap(host, 'AVTransport', 'AddURIToQueue', {
       InstanceID: 0, EnqueuedURI: uri, EnqueuedURIMetaData: metadata || '',
       DesiredFirstTrackNumberEnqueued: position, EnqueueAsNext: asNext ? 1 : 0,
-    }, 15000);
+    });
     return { first: Number(r.FirstTrackNumberEnqueued) || 0, added: Number(r.NumTracksAdded) || 1 };
   }
 
@@ -520,18 +565,44 @@ export class SonosSystem extends EventEmitter {
     const id = this.coordinatorFor(groupId);
     const host = this.host(id);
     if (mode === 'now') {
+      this.starting = this.starting || new Set();
+      if (this.starting.has(id)) throw new SoapError(`${this.roomName(id)} is still starting the last thing you picked`, '', 409);
+      this.starting.add(id);
+      try { return await this.playNow(id, host, items, startIndex); } finally { this.starting.delete(id); }
+    }
+    return this.enqueueItems(id, host, items, mode);
+  }
+
+  async playNow(id, host, items, startIndex) {
+    {
       const k = Math.max(0, Math.min(items.length - 1, Number(startIndex) || 0));
       this.gen = this.gen || new Map();
       const gen = (this.gen.get(id) || 0) + 1;
       this.gen.set(id, gen);
       const current = () => this.gen.get(id) === gen;
-      await soap(host, 'AVTransport', 'RemoveAllTracksFromQueue', { InstanceID: 0 });
-      // Queue everything up to the chosen track first (keeps album order),
-      // start playing, then add the rest in the background.
-      for (let i = 0; i <= k; i++) await this.addToQueue(host, items[i].uri, items[i].metadata);
+      // Add the new music after the old queue first, so a failed add leaves
+      // the room's queue as it was. Only then drop the old tracks.
+      const oldLength = await this.queueLength(host);
+      const first = await this.addToQueue(host, items[0].uri, items[0].metadata);
+      if (!first.added) throw new SoapError(`${this.roomName(id)} couldn't add this to its queue`, '', 502);
+      // Queue everything up to the chosen track (keeps album order).
+      for (let i = 1; i <= k; i++) await this.addToQueue(host, items[i].uri, items[i].metadata);
+      const startAt = (first.first || oldLength + 1) + k;
       await soap(host, 'AVTransport', 'SetAVTransportURI', { InstanceID: 0, CurrentURI: `x-rincon-queue:${id}#0`, CurrentURIMetaData: '' });
-      await soap(host, 'AVTransport', 'Seek', { InstanceID: 0, Unit: 'TRACK_NR', Target: k + 1 }).catch(() => {});
-      await soap(host, 'AVTransport', 'Play', { InstanceID: 0, Speed: 1 });
+      await soap(host, 'AVTransport', 'Seek', { InstanceID: 0, Unit: 'TRACK_NR', Target: startAt }).catch(() => {});
+      try {
+        await this.startPlaying(id, host);
+      } catch (e) {
+        // Nothing would start: take the new tracks back out so the old queue is as it was.
+        const added = await this.queueLength(host) - oldLength;
+        if (added > 0) await soap(host, 'AVTransport', 'RemoveTrackRangeFromQueue', { InstanceID: 0, UpdateID: 0, StartingIndex: oldLength + 1, NumberOfTracks: added }).catch(() => {});
+        throw e;
+      }
+      // Playing now, so the old tracks in front can go.
+      if (oldLength > 0) {
+        await soap(host, 'AVTransport', 'RemoveTrackRangeFromQueue', { InstanceID: 0, UpdateID: 0, StartingIndex: 1, NumberOfTracks: oldLength })
+          .catch(async () => { for (let i = oldLength; i >= 1; i--) await soap(host, 'AVTransport', 'RemoveTrackFromQueue', { InstanceID: 0, ObjectID: `Q:0/1`, UpdateID: 0 }); });
+      }
       this.afterAction(id);
       (async () => {
         for (const it of items.slice(k + 1)) {
@@ -542,6 +613,9 @@ export class SonosSystem extends EventEmitter {
       })();
       return { ok: true };
     }
+  }
+
+  async enqueueItems(id, host, items, mode) {
     if (mode === 'next') {
       const st = this.status.get(id);
       let pos = st && st.source === 'queue' && st.trackNumber ? st.trackNumber + 1 : 0;
@@ -586,7 +660,9 @@ export class SonosSystem extends EventEmitter {
   async favourites() {
     const items = await this.browse('FV:2');
     this.learnAppleAccount(items);
-    return items.map((it) => ({
+    // Sonos "shortcut" favourites (like a music library folder) have no
+    // playable URI, so they're left out.
+    return items.filter((it) => it.uri && it.type !== 'shortcut').map((it) => ({
       id: it.id,
       title: it.title,
       subtitle: it.desc || serviceOf(it.uri) || '',
@@ -632,6 +708,13 @@ export class SonosSystem extends EventEmitter {
     if (this.appleAccount?.sn) return this.appleAccount;
     try { await this.favourites(); } catch {}
     if (this.appleAccount?.sn) return this.appleAccount;
+    try {
+      for (const pl of await this.playlists()) {
+        const tracks = await this.browse(pl.id, 50).catch(() => []);
+        this.learnAppleAccount(tracks);
+        if (this.appleAccount?.sn) return this.appleAccount;
+      }
+    } catch {}
     for (const g of this.groups) {
       try {
         const host = this.host(g.coordinator);
