@@ -300,3 +300,19 @@ test('My Flow, Quick Play and Endless Mix over the API', async () => {
     assert.equal((await g2('/api/state')).groups.find((g) => g.id === front1).endless, true);
   } finally { srv.kill(); }
 });
+
+test('a failed play keeps the room\'s queue, and library shortcuts are hidden', async () => {
+  const favs = await get('/api/favourites');
+  assert.ok(!favs.items.some((f) => f.title === 'Folders'));
+  const lists = await get('/api/sonos-playlists');
+  await post('/api/sonos-playlists/play', { group: BEDROOM, id: lists.items.find((p) => p.title === 'Party').id });
+  const before = await get(`/api/queue?group=${BEDROOM}`);
+  assert.ok(before.total > 0);
+  await assert.rejects(post('/api/sonos-playlists/play', { group: BEDROOM, id: lists.items.find((p) => p.title === 'Broken').id }));
+  const afterFail = await get(`/api/queue?group=${BEDROOM}`);
+  assert.deepEqual(afterFail.items.map((t) => t.title), before.items.map((t) => t.title));
+  // A working play replaces the old queue completely.
+  await post('/api/sonos-playlists/play', { group: BEDROOM, id: lists.items.find((p) => p.title === 'Party').id });
+  const replaced = await get(`/api/queue?group=${BEDROOM}`);
+  assert.equal(replaced.total, before.total);
+});
