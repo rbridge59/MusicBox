@@ -1,0 +1,33 @@
+# A "Music" tab for the Aura domu dashboard (and the Echo Show 15 dashboard).
+# Add as a new view: Edit dashboard > three dots > Raw configuration editor,
+# then paste this under `views:` (or let Claude add it through Home Assistant).
+title: Music
+path: music
+icon: mdi:music
+type: panel
+cards:
+  - type: custom:musicbox-card
+    style: aura            # match Aura domu's look
+    theme: auto            # auto (light by day, dark after sunset like Aura), light, dark or ha
+    title: Music
+    back_path: /aura-domu/home
+    height: calc(100vh - var(--header-height, 56px))
+    config_entry_id: 01KMRD02JZA6CQDMFRXK3CAJM7   # Music Assistant
+    speakers:
+      # Sonos rooms through AirConnect (AirSonos) in Music Assistant: these can be grouped in sync.
+      - entity: media_player.turntable_3
+        name: Kitchen
+      - entity: media_player.front2
+        name: Front Room 1
+      - entity: media_player.65_neo_qled_airplay
+        name: Front Room 2
+      - entity: media_player.bedroom_2
+        name: Bedroom
+      - entity: media_player.turntable_2
+        name: Projector
+      - entity: media_player.tv
+        name: TV
+      - entity: media_player.conservatory_2
+        name: Conservatory
+      - entity: media_player.mirror_airplay
+        name: Turntable

@@ -1,0 +1,35 @@
+<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>html,body{margin:0;background:#111;height:100%}</style></head><body>
+<script>
+const art = (c)=>"data:image/svg+xml;utf8,"+encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><rect width='10' height='10' fill='${c}'/><circle cx='5' cy='5' r='3' fill='#fff8'/></svg>`);
+const now = new Date().toISOString();
+const sp = (id,name,state,extra={}) => [id,{entity_id:id,state,attributes:{friendly_name:name,mass_player_type:'player',volume_level:.3,supported_features:8320575,group_members:[],...extra}}];
+window.calls=[];
+const albums = Array.from({length:14},(_,i)=>({media_type:'album',uri:`library://album/${i}`,name:['Hunky Dory','Let\'s Dance','Parallel Lines','The Game','Rumours','Blue Lines','OK Computer'][i%7],version:i%3?'':'2015 Remaster',image:art(['#c33','#36c','#3a6','#c93','#639','#399','#933'][i%7]),artists:[{name:['David Bowie','Blondie','Queen','Fleetwood Mac'][i%4]}]}));
+window.hass = {
+  states: Object.fromEntries([
+    sp('media_player.kitchen','Kitchen','playing',{media_title:'Life on Mars?',media_artist:'David Bowie',media_album_name:'Hunky Dory (2015 Remaster)',entity_picture:art('#c55'),media_duration:235,media_position:61,media_position_updated_at:now,volume_level:.42}),
+    sp('media_player.front_room','Front Room','idle'),
+    sp('media_player.master_bedroom','Master Bedroom','paused',{media_title:'Dreams'}),
+    sp('media_player.sitting_room','Sitting Room','idle',{volume_level:.6}),
+    sp('media_player.projector','Projector','unavailable'),
+  ].concat([['sun.sun',{state:new URLSearchParams(location.search).get('sun')||'above_horizon',attributes:{}}]])),
+  themes:{darkMode:false}, locale:{language:'en-GB'},
+  hassUrl:(p)=>p,
+  callWS: async (msg)=>{ calls.push(msg);
+    if(msg.type==='call_service'&&msg.service==='get_library') return {response:{items: msg.service_data.offset?[]:albums}};
+    if(msg.type==='call_service'&&msg.service==='search') return {response:{albums:albums.slice(0,5).map((a,i)=>({...a,uri:i%2?`apple_music--x://album/${i}`:`jellyfin--y://album/${i}`})),tracks:albums.slice(0,4).map((a,i)=>({...a,media_type:'track',name:'Track '+i,uri:`apple_music--x://track/${i}`})),artists:[{media_type:'artist',uri:'library://artist/1',name:'David Bowie',image:art('#888')}]}};
+    if(msg.service==='get_queue') return {response:{[msg.target.entity_id]:{current_index:1,items:albums.slice(0,6).map((a,i)=>({name:a.name,duration:200+i,media_item:{name:'Song '+i,artists:a.artists,image:a.image}}))}}};
+    return {};
+  }
+};
+</script>
+<script src="../musicbox-card.js"></script>
+<script>
+const q=new URLSearchParams(location.search);
+const el=document.createElement('musicbox-card');
+el.setConfig({config_entry_id:'x', style:q.get('style')||undefined, theme:q.get('theme')||undefined, height:'100vh', title:'Music', back_path:'/aura-domu/home'});
+localStorage.setItem('musicbox.selected.default', JSON.stringify(['media_player.kitchen','media_player.sitting_room']));
+el.setConfig({config_entry_id:'x', style:q.get('style')||undefined, theme:q.get('theme')||undefined, height:'100vh', title:'Music', back_path:'/aura-domu/home'});
+document.body.appendChild(el); el.hass=hass;
+</script></body></html>
