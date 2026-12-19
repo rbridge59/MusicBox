@@ -305,6 +305,36 @@ function lastfm(req, res, url, body, json) {
   }
 }
 
+// ---- pretend Apple Music library API (MusicKit) ----
+export const appleLibMock = { publicKey: null, userToken: 'mut-123' };
+function verifyJwt(auth) {
+  const [h, p, sig] = String(auth || '').replace(/^Bearer /, '').split('.');
+  if (!sig || !appleLibMock.publicKey) return false;
+  const header = JSON.parse(Buffer.from(h, 'base64url'));
+  const ok = crypto.verify('sha256', Buffer.from(`${h}.${p}`), { key: appleLibMock.publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(sig, 'base64url'));
+  const payload = JSON.parse(Buffer.from(p, 'base64url'));
+  return ok && header.alg === 'ES256' && header.kid === 'KEY1234567' && payload.iss === 'TEAM123456' && payload.exp > Date.now() / 1000;
+}
+function appleLibraryMock(req, res, url, json) {
+  if (!verifyJwt(req.headers.authorization) || req.headers['music-user-token'] !== appleLibMock.userToken) {
+    res.writeHead(401); return res.end('{}');
+  }
+  const art = { url: 'http://127.0.0.11:1400/getaa?u=lib&s={w}x{h}' };
+  const song = (id, name, catalogId, n) => ({ id, type: 'library-songs', attributes: { name, artistName: 'Fleetwood Mac', albumName: 'Rumours', trackNumber: n, durationInMillis: 200000, artwork: art, playParams: { id, kind: 'song', isLibrary: true, ...(catalogId ? { catalogId } : {}) } } });
+  const p = url.pathname;
+  if (p === '/v1/me/library/playlists') {
+    if (!url.searchParams.get('offset')) return json({ data: [{ id: 'p.AAA', attributes: { name: 'Sunday Morning', artwork: art } }], next: '/v1/me/library/playlists?offset=1' });
+    return json({ data: [{ id: 'p.BBB', attributes: { name: 'Road Trip' } }] });
+  }
+  if (p === '/v1/me/library/playlists/p.AAA') return json({ data: [{ id: 'p.AAA', attributes: { name: 'Sunday Morning', artwork: art } }] });
+  if (p === '/v1/me/library/playlists/p.AAA/tracks') return json({ data: [song('i.1', 'Dreams', '1440656472', 2), song('i.2', 'My Own Demo', '', 1), song('i.3', 'Landslide', '1440656480', 3)] });
+  if (p === '/v1/me/library/albums') return json({ data: [
+    { id: 'l.old', attributes: { name: 'Rumours', artistName: 'Fleetwood Mac', releaseDate: '1977-02-04', artwork: art } },
+    { id: 'l.new', attributes: { name: 'Tusk', artistName: 'Fleetwood Mac', releaseDate: '1979-10-12', artwork: art } },
+  ] });
+  res.writeHead(404); return res.end('{}');
+}
+
 // ---- pretend Apple search API, Wikipedia and Last.fm on 127.0.0.31:8080 ----
 function itunesServer() {
   return http.createServer(async (req, res) => {
@@ -313,6 +343,7 @@ function itunesServer() {
     let body = '';
     for await (const c of req) body += c;
     if (url.pathname === '/2.0/') return lastfm(req, res, url, body, json);
+    if (url.pathname.startsWith('/v1/me/')) return appleLibraryMock(req, res, url, json);
     if (url.pathname.startsWith('/api/rest_v1/page/summary/')) {
       const t = decodeURIComponent(url.pathname.split('/').pop()).replace(/_/g, ' ');
       return json({ type: 'standard', title: t, description: 'rock band', extract: `${t} is a rock band (from Wikipedia).`, content_urls: { desktop: { page: 'https://en.wikipedia.org/wiki/x' } } });

@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SonosSystem } from './sonos.js';
 import { AppleMusic } from './apple.js';
+import { AppleLibrary } from './applelibrary.js';
 import { Jellyfin } from './jellyfin.js';
 import { escapeXml } from './xml.js';
 import { LastFm } from './lastfm.js';
@@ -53,6 +54,9 @@ const envConfig = {
   jellyfinQuality: process.env.JELLYFIN_QUALITY || 'auto',
   appleCountry: process.env.APPLE_MUSIC_COUNTRY || 'GB',
   appleSn: process.env.APPLE_MUSIC_SN || '',
+  appleTeamId: process.env.APPLE_TEAM_ID || '',
+  appleKeyId: process.env.APPLE_KEY_ID || '',
+  appleKey: (() => { try { return process.env.APPLE_KEY_FILE ? fs.readFileSync(process.env.APPLE_KEY_FILE, 'utf8') : ''; } catch { return ''; } })(),
   title: process.env.APP_TITLE || 'MusicBox',
   lastfmApiKey: process.env.LASTFM_API_KEY || '',
   lastfmSecret: process.env.LASTFM_SECRET || '',
@@ -71,20 +75,23 @@ const config = () => {
 
 function saveConfig(patch) {
   const allowed = ['sonosHosts', 'jellyfinUrl', 'jellyfinApiKey', 'jellyfinUser', 'jellyfinQuality', 'appleCountry', 'appleSn', 'title',
+    'appleTeamId', 'appleKeyId', 'appleKey', 'appleUserToken',
     'lastfmApiKey', 'lastfmSecret', 'lastfmSession', 'lastfmUser', 'lastfmEnabled', 'lastfmRadio'];
-  const secret = ['jellyfinApiKey', 'lastfmSecret', 'lastfmApiKey'];
+  const secret = ['jellyfinApiKey', 'lastfmSecret', 'lastfmApiKey', 'appleKey'];
   for (const k of allowed) {
     if (!(k in patch)) continue;
     if (secret.includes(k) && (patch[k] === '' || /^•+/.test(patch[k]))) continue; // blank = keep
     saved[k] = String(patch[k] ?? '').trim();
   }
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(CONFIG_FILE, JSON.stringify(saved, null, 2));
+  fs.writeFileSync(CONFIG_FILE, JSON.stringify(saved, null, 2), { mode: 0o600 });
+  try { fs.chmodSync(CONFIG_FILE, 0o600); } catch {}
 }
 
 const seeds = () => config().sonosHosts.split(/[\s,;]+/).filter(Boolean);
 const sonos = new SonosSystem({ seeds: seeds(), pollMs: Number(process.env.POLL_MS || 1500), log });
 const apple = new AppleMusic(config);
+const appleLib = new AppleLibrary(config);
 const jellyfin = new Jellyfin(config);
 const lastfm = new LastFm({ getConfig: config, saveConfig, dataDir: DATA_DIR, log });
 const info = new Info({ lastfm, getConfig: config, log });
@@ -276,6 +283,31 @@ async function playApple(body) {
 }
 route('POST', '/api/apple/play', async ({ body }) => playApple(body));
 
+// Your own Apple Music library (needs a MusicKit key and Apple sign-in)
+route('GET', '/api/applelib/status', async () => appleLib.status());
+route('GET', '/api/applelib/devtoken', async () => ({ token: appleLib.developerToken() }));
+route('POST', '/api/applelib/token', async ({ body }) => {
+  const token = String(body.token || '').trim();
+  if (!token) throw Object.assign(new Error('No Apple Music token received'), { status: 400 });
+  saveConfig({ appleUserToken: token });
+  return appleLib.status();
+});
+route('POST', '/api/applelib/signout', async () => { saveConfig({ appleUserToken: '' }); return appleLib.status(); });
+route('GET', '/api/applelib/home', async () => {
+  const [playlists, albums] = await Promise.all([appleLib.playlists(), appleLib.albums()]);
+  return { playlists, albums };
+});
+route('GET', '/api/applelib/playlist/:id', async ({ params }) => appleLib.playlist(params.id));
+route('GET', '/api/applelib/album/:id', async ({ params }) => appleLib.album(params.id));
+async function playAppleLibrary(body) {
+  let tracks = await appleLib.tracksFor(body.type, body.id);
+  if (!tracks.length) throw Object.assign(new Error('None of these songs are in the Apple Music catalogue, so Sonos can\'t play them'), { status: 400 });
+  let start = Number(body.start) || 0;
+  if (body.shuffle) { tracks = shuffled(tracks); start = 0; }
+  return playApple({ group: body.group, mode: body.mode, ids: tracks.map((t) => ({ id: t.id, title: t.title })), start });
+}
+route('POST', '/api/applelib/play', async ({ body }) => playAppleLibrary(body));
+
 // Jellyfin
 route('GET', '/api/jellyfin/albums', async ({ query }) => jellyfin.albums({ start: Number(query.get('start')) || 0, sort: query.get('sort') || 'recent' }));
 route('GET', '/api/jellyfin/artists', async ({ query }) => jellyfin.artists({ start: Number(query.get('start')) || 0 }));
@@ -301,6 +333,9 @@ route('GET', '/api/settings', async () => {
     jellyfinApiKey: c.jellyfinApiKey ? '••••••••' + c.jellyfinApiKey.slice(-4) : '',
     lastfmApiKey: c.lastfmApiKey ? '••••••••' + c.lastfmApiKey.slice(-4) : '',
     lastfmSecret: c.lastfmSecret ? '••••••••' : '',
+    appleKey: c.appleKey ? '•••••••• key saved' : '',
+    appleUserToken: undefined,
+    appleLibrary: appleLib.status(),
     lastfmSession: undefined,
     lastfm: lastfm.status(),
     appleAccount: sonos.appleAccount,
@@ -462,6 +497,7 @@ route('POST', '/api/quickplay/play', async ({ body }) => {
   }
   if (q.type === 'flow') return playFlow(base);
   if (q.type === 'collection') return playCollection(body.group, q.ref, !!body.shuffle);
+  if (q.source === 'applelib') return playAppleLibrary(base);
   if (q.source === 'apple') {
     if (q.type === 'artist') {
       const a = await apple.artist(q.ref);

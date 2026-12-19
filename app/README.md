@@ -98,6 +98,9 @@ Everything in Settings can also be set in `docker-compose.yml`. Values saved in 
 | `JELLYFIN_QUALITY` | `auto` | `auto` streams the original file when the speakers can play it (MP3, AAC, FLAC up to 16-bit/48 kHz) and converts hi-res files to CD-quality FLAC. `flac` always lossless, `mp3` always MP3 320k. |
 | `APPLE_MUSIC_COUNTRY` | `GB` | Apple Music store for search. |
 | `APPLE_MUSIC_SN` | (detected) | Sonos's Apple Music account number, if it can't be detected. |
+| `APPLE_TEAM_ID` | | Apple Developer Team ID, for your own Apple Music library (or set it in Settings). |
+| `APPLE_KEY_ID` | | MusicKit key ID. |
+| `APPLE_KEY_FILE` | | Path to the MusicKit `.p8` key inside the container (mount it read-only), instead of pasting it in Settings. |
 | `APP_TITLE` | `MusicBox` | Title in the header. |
 | `LASTFM_API_KEY`, `LASTFM_SECRET` | | Last.fm API account (connect your Last.fm user in Settings). |
 | `LASTFM_SCROBBLE_RADIO` | `false` | Also scrobble radio stations. |
@@ -116,3 +119,14 @@ SONOS_HOSTS=127.0.0.15 JELLYFIN_URL=http://127.0.0.30:8096 JELLYFIN_API_KEY=test
 ```
 
 How it works: `src/sonos.js` speaks UPnP/SOAP to the speakers on port 1400 (topology, transport, queue, volume, favourites). `src/apple.js` searches Apple's public catalogue API and builds the Sonos Apple Music URIs (service 204). `src/jellyfin.js` maps your library and builds stream URLs the speakers can play. `src/lastfm.js` follows playback in every room and scrobbles with a saved retry queue. `src/info.js` gathers artist/album info and large covers. `src/server.js` serves the API and collections, pushes live state to the screens with Server-Sent Events, and serves the web app in `public/`.
+
+## Your own Apple Music library
+
+With a paid Apple Developer membership, MusicBox can show your own Apple Music playlists and albums:
+
+1. At developer.apple.com, under Certificates, Identifiers & Profiles, add a **Media ID** (e.g. `media.musicbox`) with MusicKit turned on.
+2. Under **Keys**, add a key with **Media Services (MusicKit)** for that Media ID and download the `.p8` file (Apple only lets you download it once).
+3. In MusicBox Settings, fill in your Team ID and Key ID and paste the `.p8` contents (or mount the file and set `APPLE_KEY_FILE`).
+4. Tap **Sign in with Apple Music** and log in on Apple's page.
+
+Your playlists and albums then appear in the Apple Music tab. Sonos still plays through the Apple Music account linked in the Sonos app, so library songs are played by their catalogue ID; songs you uploaded yourself that aren't in Apple's catalogue are skipped. Apple's sign-in may need the https address rather than a plain http LAN address.

@@ -174,7 +174,7 @@ input[type=range]::-moz-range-thumb { width: 20px; height: 20px; border-radius: 
 .menu-title .t2 { width: 100%; font-weight: 400; }
 .menu button { display: flex; align-items: center; gap: 12px; padding: 14px 6px; border-top: 1px solid var(--line); font-size: 16px; text-align: left; }
 .settings label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); margin: 10px 0; }
-.settings input, .settings select { background: #0f1116; border: 1px solid var(--line); border-radius: 10px; padding: 11px 12px; font-size: 16px; color: var(--fg); }
+.settings input, .settings select, .settings textarea { background: #0f1116; border: 1px solid var(--line); border-radius: 10px; padding: 11px 12px; font-size: 16px; color: var(--fg); }
 .settings h4 { margin: 18px 0 2px; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--accent); }
 .settings p { margin: 0; }
 
@@ -331,3 +331,5 @@ input[type=range]::-moz-range-thumb { width: 20px; height: 20px; border-radius: 
 .im-modes button.on { background: rgba(255,255,255,.9); color: #000; }
 @media (max-width: 899px) { .bottom button { font-size: 10px; } .roombar { grid-template-columns: 90px 1fr 56px; } }
 .np-extra { flex-wrap: wrap; justify-content: center; }
+
+.settings textarea { font-family: ui-monospace, monospace; font-size: 13px; resize: vertical; }
