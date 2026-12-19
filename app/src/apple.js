@@ -49,6 +49,11 @@ export class AppleMusic {
     };
   }
 
+  async searchSongs(term, limit = 10) {
+    const rows = await itunes('search', { term, country: this.country, media: 'music', entity: 'song', limit });
+    return rows.filter((r) => r.wrapperType === 'track').map(song);
+  }
+
   async album(id) {
     const rows = await itunes('lookup', { id, entity: 'song', country: this.country });
     const head = rows.find((r) => r.wrapperType === 'collection');

@@ -233,3 +233,70 @@ test('scrobbler: half the track or 4 minutes, survives Last.fm outages, no doubl
   await sleep(200);
   assert.equal(lf2.queue.length + lastfmMock.scrobbles.length, 1);
 });
+
+test('history: records plays per room after 30 s, powers My Flow, stats and insights', async () => {
+  const { History } = await import('../src/history.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hist-'));
+  let t = 1_800_000_000_000;
+  const h = new History({ dataDir: dir, now: () => t });
+  const players = [{ uuid: 'A', name: 'Kitchen' }, { uuid: 'B', name: 'Bedroom' }];
+  const groups = [{ id: 'A', members: ['A', 'B'] }];
+  const st = (title, pos) => new Map([['A', { state: 'PLAYING', source: 'queue', artist: 'Kate Bush', title, album: 'Hounds of Love', duration: 200, position: pos, trackUri: `x-sonos-http:song%3a${title.length}.mp4?sid=204&flags=8224&sn=3`, service: 'Apple Music' }]]);
+  for (let s = 0; s < 40; s += 2, t += 2000) h.observe(groups, players, st('Cloudbusting', s), t);
+  for (let s = 0; s < 10; s += 2, t += 2000) h.observe(groups, players, st('Skipped', s), t);
+  for (let s = 0; s < 60; s += 2, t += 2000) h.observe(groups, players, st('Cloudbusting', s), t);
+  h.observe([], players, new Map(), t);
+  assert.equal(h.plays.length, 2, 'skipped track not recorded');
+  assert.deepEqual(h.plays[0].rooms, ['Kitchen', 'Bedroom']);
+  const again = new History({ dataDir: dir, now: () => t });
+  assert.equal(again.plays.length, 2, 'history survives a restart');
+  const s = again.stats({ range: '7d' });
+  assert.equal(s.totals.plays, 2);
+  assert.equal(s.rooms.find((r) => r.room === 'Kitchen').plays, 2);
+  assert.equal(s.topTracks[0].name, 'Cloudbusting');
+  assert.equal(again.stats({ range: '7d', room: 'Bedroom' }).totals.plays, 2);
+});
+
+test('My Flow, Quick Play and Endless Mix over the API', async () => {
+  // Seed a fresh server-side history by playing through the API is slow, so use the seeded demo instead.
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-'));
+  const seed = spawn(process.execPath, ['test/seed-history.js', data], { cwd: root });
+  await new Promise((r) => seed.on('exit', r));
+  const PORT2 = 18091;
+  const srv = spawn(process.execPath, ['src/server.js'], {
+    cwd: root, stdio: 'ignore',
+    env: { ...process.env, PORT: String(PORT2), DATA_DIR: data, SONOS_HOSTS: speakers[2].ip, POLL_MS: '500', JELLYFIN_URL: 'http://127.0.0.30:8096', JELLYFIN_API_KEY: 'test-key', APPLE_SEARCH_BASE: 'http://127.0.0.31:8080', LASTFM_API_BASE: 'http://127.0.0.31:8080/2.0/', LASTFM_API_KEY: 'lfm-key', LASTFM_SECRET: 'lfm-secret' },
+  });
+  const b2 = `http://127.0.0.1:${PORT2}`;
+  const g2 = async (p) => (await fetch(b2 + p)).json();
+  const p2 = async (p, body) => { const r = await fetch(b2 + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); const j = await r.json(); if (!r.ok) throw new Error(j.error); return j; };
+  try {
+    for (let i = 0; i < 40; i++) { try { if ((await g2('/api/state')).players.length === 8) break; } catch {} await sleep(200); }
+    const flow = await g2('/api/flow');
+    assert.ok(flow.flows.find((f) => f.id === 'on-repeat'));
+    assert.ok(flow.insights.length >= 3);
+    const detail = await g2('/api/flow/on-repeat');
+    assert.ok(!JSON.stringify(detail).includes('api_key'), 'stream URLs with the Jellyfin key stay on the server');
+    const conserv = speakers[1].uuid;
+    calls.length = 0;
+    await p2('/api/flow/play', { group: conserv, id: 'on-repeat' });
+    assert.ok(calls.filter((c) => c.action === 'AddURIToQueue').length >= 1);
+    await p2('/api/quickplay/add', { tile: { source: 'flow', type: 'flow', id: 'on-repeat', title: 'On Repeat' } });
+    await p2('/api/quickplay/add', { tile: { source: 'sonos', type: 'favourite', id: 'FV:2/1', title: 'BBC Radio 6 Music' } });
+    assert.equal((await g2('/api/quickplay')).items.length, 2);
+    calls.length = 0;
+    await p2('/api/quickplay/play', { group: conserv, id: 'sonos:favourite:FV:2/1' });
+    assert.ok(calls.find((c) => c.action === 'SetAVTransportURI' && c.args.CurrentURI.startsWith('x-sonosapi-stream')));
+    const stats = await g2('/api/stats?range=30d');
+    assert.ok(stats.totals.minutes > 0 && stats.rooms.length > 0 && stats.byHour.length === 24);
+    // Endless Mix: last track of a Jellyfin album gets similar music added.
+    const front1 = speakers[2].uuid;
+    await p2('/api/jellyfin/play', { group: front1, type: 'album', id: 'alb1', start: 5 });
+    await p2('/api/endless', { group: front1, on: true });
+    let q;
+    for (let i = 0; i < 30; i++) { await sleep(300); q = await g2(`/api/queue?group=${front1}`); if (q.total > 6) break; }
+    assert.ok(q.total > 6, 'tracks were added');
+    assert.ok(q.items.slice(6).every((t) => !t.title.startsWith('Random Access')), 'added music is new');
+    assert.equal((await g2('/api/state')).groups.find((g) => g.id === front1).endless, true);
+  } finally { srv.kill(); }
+});

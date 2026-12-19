@@ -23,6 +23,9 @@ const ICON = {
   next2: '<path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/>',
   input: '<path d="M21 3H3a2 2 0 0 0-2 2v3h2V5h18v14h-7v2h7a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zM1 18v3h3a3 3 0 0 0-3-3zm0-4v2a5 5 0 0 1 5 5h2a7 7 0 0 0-7-7zm0-4v2a9 9 0 0 1 9 9h2c0-6.08-4.93-11-11-11z"/>',
   search: '<path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/>',
+  flow: '<path d="M12 3a9 9 0 1 0 9 9h-2a7 7 0 1 1-7-7V3zm1 0v2.07A7 7 0 0 1 18.93 11H21a9 9 0 0 0-8-8zm-1 5a4 4 0 1 0 4 4h-2a2 2 0 1 1-2-2V8z"/>',
+  pin: '<path d="M16 9V4h1V2H7v2h1v5l-2 2v2h5.2v7h1.6v-7H18v-2l-2-2z"/>',
+  endless: '<path d="M18.6 6.62c-1.44 0-2.8.56-3.77 1.53L12 10.66 10.48 12h.01L7.8 14.39c-.64.64-1.49.99-2.4.99a3.38 3.38 0 0 1 0-6.76c.91 0 1.76.35 2.44 1.03l1.13 1 1.51-1.34L9.22 8.2A5.37 5.37 0 0 0 5.4 6.62C2.42 6.62 0 9.04 0 12s2.42 5.38 5.4 5.38c1.44 0 2.8-.56 3.77-1.53l2.83-2.5.01.01L13.52 12h-.01l2.69-2.39c.64-.64 1.49-.99 2.4-.99a3.38 3.38 0 0 1 0 6.76c-.9 0-1.76-.35-2.44-1.03l-1.14-1.01-1.51 1.34 1.27 1.12a5.39 5.39 0 0 0 3.82 1.57c2.98 0 5.4-2.41 5.4-5.38s-2.42-5.37-5.4-5.37z"/>',
   coll: '<path d="M4 6H2v14a2 2 0 0 0 2 2h14v-2H4V6zm16-4H8a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm-1 9h-4v4h-2v-4H9V9h4V5h2v4h4v2z"/>',
   info: '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/>',
   full: '<path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/>',
@@ -40,10 +43,11 @@ const S = {
   groups: [], players: [], jellyfin: false, error: '',
   active: localStorage.getItem('mb.group') || '',
   view: 'browse', // browse | rooms | queue | now (narrow only)
-  source: localStorage.getItem('mb.source') || 'favourites', // favourites | apple | jellyfin
+  source: localStorage.getItem('mb.source') || 'foryou', // foryou | favourites | apple | jellyfin | collections
+  statsRange: '30d', statsRoom: '', editQuick: false,
   jfTab: 'albums', jfSort: localStorage.getItem('mb.jfsort') || 'released', collSort: localStorage.getItem('mb.collsort') || 'released', editColl: false,
   stack: [], // browse detail pages [{source, type, id, title}]
-  search: { favourites: '', apple: '', jellyfin: '', collections: '' },
+  search: { foryou: '', favourites: '', apple: '', jellyfin: '', collections: '' },
   cache: new Map(),
   queue: null,
   dragging: new Set(),
@@ -141,6 +145,7 @@ function renderNow() {
     $('.np-sub', el).textContent = i.sub;
     $('.np-service', el).textContent = [n.service, n.source === 'linein' ? 'Line-in' : '', n.source === 'tv' ? 'TV' : ''].filter(Boolean).join(' · ');
     $('.np-room-name', el).textContent = g.name;
+    $('[data-act=endless]', el).classList.toggle('on', !!g.endless);
     $('[data-act=toggle]', el).innerHTML = ic(i.playing ? 'pause' : 'play');
     $('[data-act=shuffle]', el).classList.toggle('on', !!n.shuffle);
     const rp = $('[data-act=repeat]', el);
@@ -183,6 +188,7 @@ function renderNow() {
       </div>
       <div class="np-extra">
         <button class="np-room" data-act="rooms">${ic('speaker')}<span class="np-room-name">${esc(g.name)}</span></button>
+        <button class="np-pill wide ${g.endless ? 'on' : ''}" data-act="endless" aria-label="Endless Mix">${ic('endless')}<span>Endless</span></button>
         <button class="np-pill" data-act="info" aria-label="About this music">${ic('info')}</button>
         <button class="np-pill" data-act="immersive" aria-label="Immersive View">${ic('full')}</button>
       </div>
@@ -201,6 +207,11 @@ function bindNow() {
     if (act === 'rooms') return setView('rooms');
     if (act === 'immersive') return openImmersive();
     if (act === 'info') return openNowInfo();
+    if (act === 'endless') {
+      const on = !g.endless;
+      g.endless = on; b.classList.toggle('on', on);
+      return guard(api('/api/endless', { group: g.id, on }).then(() => toast(on ? 'Endless Mix on: similar music is added before the queue runs out' : 'Endless Mix off')));
+    }
     if (act === 'shuffle') return guard(api('/api/transport', { group: g.id, action: 'shuffle', value: !n.shuffle }));
     if (act === 'repeat') {
       const next = { off: 'all', all: 'one', one: 'off' }[n.repeat || 'off'];
@@ -271,6 +282,7 @@ function setView(v) {
   if (v === 'browse') renderBrowse();
   if (v === 'rooms') renderRooms();
   if (v === 'queue') loadQueue();
+  if (v === 'stats') renderStats();
   renderMini();
 }
 
@@ -423,13 +435,14 @@ function browseHeader() {
   return `
     <div class="browse-head">
       <div class="seg">
+        <button data-src="foryou" class="${src === 'foryou' ? 'on' : ''}">${ic('flow')} For You</button>
         <button data-src="favourites" class="${src === 'favourites' ? 'on' : ''}">${ic('star')} Favourites</button>
         <button data-src="apple" class="${src === 'apple' ? 'on' : ''}">${ic('apple')} Apple Music</button>
         <button data-src="jellyfin" class="${src === 'jellyfin' ? 'on' : ''}">${ic('jelly')} Jellyfin</button>
         <button data-src="collections" class="${src === 'collections' ? 'on' : ''}">${ic('coll')} Collections</button>
       </div>
       ${top ? `<div class="crumb"><button class="icon-btn" data-back="1">${ic('back')}</button><span>${esc(top.title || '')}</span></div>`
-    : `<label class="search">${ic('search')}<input type="search" id="q" placeholder="${src === 'apple' ? 'Search Apple Music' : src === 'jellyfin' ? 'Search your Jellyfin library' : src === 'collections' ? 'Filter collections' : 'Filter favourites'}" value="${esc(S.search[src])}" autocomplete="off" enterkeyhint="search"></label>`}
+    : src === 'foryou' ? '' : `<label class="search">${ic('search')}<input type="search" id="q" placeholder="${src === 'apple' ? 'Search Apple Music' : src === 'jellyfin' ? 'Search your Jellyfin library' : src === 'collections' ? 'Filter collections' : 'Filter favourites'}" value="${esc(S.search[src])}" autocomplete="off" enterkeyhint="search"></label>`}
       ${!top && src === 'jellyfin' && S.jellyfin && !S.search.jellyfin ? `<div class="subtabs">
         ${['albums', 'artists', 'playlists'].map((t) => `<button data-jf="${t}" class="${S.jfTab === t ? 'on' : ''}">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}
         ${S.jfTab === 'albums' ? `<select id="jfsort">${[['released', 'Newest release first'], ['recent', 'Recently added'], ['name', 'A–Z'], ['artist', 'Artist']].map(([v, l]) => `<option value="${v}" ${S.jfSort === v ? 'selected' : ''}>${l}</option>`).join('')}</select>` : ''}
@@ -448,6 +461,7 @@ async function renderBrowse() {
   try {
     const top = S.stack[S.stack.length - 1];
     if (top) return put(await renderDetail(top));
+    if (S.source === 'foryou') return put(await renderForYou());
     if (S.source === 'favourites') {
       const [fav, pl] = await Promise.all([
         cached('fav', () => api('/api/favourites')),
@@ -499,12 +513,16 @@ async function renderBrowse() {
   }
 }
 
-const enc = (x) => esc(JSON.stringify({ source: x.source, type: x.type, id: x.id, title: x.title, artist: x.artist }));
+const enc = (x) => esc(JSON.stringify({ source: x.source, type: x.type, id: x.id, title: x.title, artist: x.artist || x.subtitle, art: Array.isArray(x.art) ? x.art[0] : x.art }));
+const mosaic = (arts) => {
+  const a = (Array.isArray(arts) ? arts : [arts]).filter(Boolean).slice(0, 4);
+  return `<span class="mosaic n${a.length === 3 ? 2 : a.length}">${(a.length === 3 ? a.slice(0, 2) : a).map((u) => img(u)).join('') || img('')}</span>`;
+};
 
 function grid(items, round = false) {
   return `<div class="grid">${items.map((x) => `
     <button class="card" data-item="${enc(x)}">
-      <div class="card-art ${round ? 'round' : ''}">${img(x.art)}${x.type === 'favourite' || x.type === 'sonosplaylist' || x.type === 'artist' ? '' : `<span class="card-play" data-quick="${enc(x)}">${ic('play')}</span>`}</div>
+      <div class="card-art ${round ? 'round' : ''}">${x.type === 'flow' || x.type === 'collection' ? mosaic(x.art) : img(x.art)}${x.type === 'favourite' || x.type === 'sonosplaylist' || x.type === 'artist' ? '' : `<span class="card-play" data-quick="${enc(x)}">${ic('play')}</span>`}${x.type === 'favourite' || x.type === 'sonosplaylist' ? `<span class="card-pin" data-pin="${enc(x)}" aria-label="Pin to Quick Play">${ic('pin')}</span>` : ''}</div>
       <div class="t1">${esc(x.title)}</div>
       <div class="t2">${esc(x.artist || x.subtitle || x.year || '')}</div>
     </button>`).join('')}</div>`;
@@ -531,6 +549,7 @@ function results(r) {
 
 async function renderDetail(d) {
   if (d.type === 'collection') return renderCollection(d);
+  if (d.type === 'flow') return renderFlow(d);
   const base = d.source === 'apple' ? '/api/apple' : '/api/jellyfin';
   const r = await cached(`${d.source}:${d.type}:${d.id}`, () => api(`${base}/${d.type}/${encodeURIComponent(d.id)}`));
   d.data = r;
@@ -547,6 +566,7 @@ async function renderDetail(d) {
           <button class="btn ghost" data-play="next">${ic('next2')} Play next</button>
           <button class="btn ghost" data-play="add">${ic('add')} Queue</button>
           ${d.type === 'album' ? `<button class="btn ghost" data-addcoll="1">${ic('coll')} Collection</button>` : ''}
+          <button class="btn ghost" data-pintop="1">${ic('pin')} Pin</button>
         </div>
       </div>
     </div>`;
@@ -554,6 +574,119 @@ async function renderDetail(d) {
   setTimeout(() => loadAbout(d, r), 0);
   if (d.type === 'artist') return head + about + (r.items.length ? `<div class="section-head">Albums · newest first</div>${grid(r.items)}` : '<div class="hint">No albums.</div>');
   return head + trackRows(r.items, { source: d.source, type: d.type, id: d.id, title: r.title }) + about;
+}
+
+// ---- For You: Quick Play, insights and My Flow ----
+const INSIGHT_ICON = { clock: 'flow', artist: 'star', room: 'speaker', time: 'flow', new: 'add' };
+async function renderForYou() {
+  const r = await api('/api/flow');
+  S.quick = r.quick;
+  const quick = r.quick.length ? `<div class="quick ${S.editQuick ? 'editing' : ''}">${r.quick.map((q, i) => `
+      <button class="qtile" data-qp="${esc(q.id)}">
+        ${img(q.art)}<span class="q-text"><span class="t1">${esc(q.title)}</span><span class="t2">${esc(q.subtitle || q.type)}</span></span>
+        ${S.editQuick ? `<span class="q-edit"><span data-qmove="-1" data-qid="${esc(q.id)}" ${i === 0 ? 'hidden' : ''}>‹</span><span data-qmove="1" data-qid="${esc(q.id)}" ${i === r.quick.length - 1 ? 'hidden' : ''}>›</span><span data-qremove="${esc(q.id)}">${ic('close')}</span></span>` : `<span class="q-play">${ic('play')}</span>`}
+      </button>`).join('')}</div>`
+    : '<div class="hint small">Pin albums, playlists, favourites, collections or mixes here for one-tap play: use <b>Pin</b> on any of them.</div>';
+  const insights = r.insights.length ? `<div class="insights">${r.insights.map((x) => `<div class="insight">${ic(INSIGHT_ICON[x.icon] || 'flow')}<span>${esc(x.text)}</span></div>`).join('')}</div>` : '';
+  const flows = r.flows.length ? grid(r.flows) : '<div class="hint">Your mixes appear here after a few days of listening. MusicBox learns from everything played in every room.</div>';
+  return `<div class="section-head">Quick Play${r.quick.length ? `<button class="link" data-qedit="1">${S.editQuick ? 'Done' : 'Edit'}</button>` : ''}</div>${quick}
+    ${insights ? `<div class="section-head">Your listening</div>${insights}` : ''}
+    <div class="section-head">My Flow</div>${flows}`;
+}
+
+async function renderFlow(d) {
+  const r = await api(`/api/flow/${encodeURIComponent(d.id)}`);
+  d.data = r;
+  d.title = r.title;
+  return `<div class="detail-head">
+      <div class="detail-art">${mosaic([...new Set(r.items.map((x) => x.art).filter(Boolean))].slice(0, 4))}</div>
+      <div class="detail-meta">
+        <div class="detail-type">My Flow · ${r.items.length} tracks</div>
+        <div class="detail-title">${esc(r.title)}</div>
+        <div class="t2">${esc(r.subtitle || '')}</div>
+        <div class="row-btns">
+          <button class="btn" data-play="now">${ic('play')} Play</button>
+          <button class="btn ghost" data-play="shuffle">${ic('shuffle')} Shuffle</button>
+          <button class="btn ghost" data-pintop="1">${ic('pin')} Pin</button>
+        </div>
+      </div>
+    </div>${trackRows(r.items, { source: 'flow', type: 'flow', id: d.id, title: r.title })}`;
+}
+
+// ---- Stats ----
+function bars(values, labels, { unit = 'min', height = 120, every = 1 } = {}) {
+  const max = Math.max(1, ...values);
+  const n = values.length;
+  const w = 100 / n;
+  return `<div class="chart" style="height:${height + 22}px">
+    <svg viewBox="0 0 100 ${height}" preserveAspectRatio="none" class="bars" style="height:${height}px">
+      ${values.map((v, i) => {
+        const h = v ? Math.max(1.5, (v / max) * (height - 4)) : 0;
+        return `<g><rect class="hit" x="${i * w}" y="0" width="${w}" height="${height}"><title>${esc(labels[i])}: ${v} ${unit}</title></rect>
+          ${h ? `<rect class="bar" x="${i * w + w * 0.12}" y="${height - h}" width="${w * 0.76}" height="${h}" rx="0.6"><title>${esc(labels[i])}: ${v} ${unit}</title></rect>` : ''}</g>`;
+      }).join('')}
+    </svg>
+    <div class="axis">${labels.map((l, i) => `<span style="width:${w}%">${i % every === 0 ? esc(l) : ''}</span>`).join('')}</div>
+  </div>`;
+}
+const hrs = (m) => (m >= 60 ? `${(m / 60).toFixed(m >= 600 ? 0 : 1)} h` : `${m} min`);
+
+async function renderStats() {
+  const view = $('#view');
+  if (!view.querySelector('.stats')) view.innerHTML = '<div class="hint">Loading your listening…</div>';
+  let r;
+  try { r = await api(`/api/stats?range=${S.statsRange}&room=${encodeURIComponent(S.statsRoom)}`); } catch (e) { view.innerHTML = `<div class="hint">${esc(e.message)}</div>`; return; }
+  if (S.view !== 'stats') return;
+  const ranges = [['7d', '7 days'], ['30d', '30 days'], ['90d', '90 days'], ['365d', 'Year'], ['all', 'All time']];
+  const list = (rows, kind) => `<div class="list">${rows.map((x, i) => `<div class="row static"><span class="num">${i + 1}</span>${kind === 'artist' ? '' : img(x.art, 'thumb')}
+      <div class="r-text"><div class="t1">${esc(x.name)}</div>${x.artist ? `<div class="t2">${esc(x.artist)}</div>` : ''}</div><span class="dur">${x.plays} play${x.plays === 1 ? '' : 's'}</span></div>`).join('') || '<div class="hint small">Nothing yet.</div>'}</div>`;
+  const roomMax = Math.max(1, ...r.rooms.map((x) => x.minutes));
+  const days = r.byDay.slice(-(S.statsRange === '7d' ? 7 : 30));
+  view.innerHTML = `<div class="stats">
+    <div class="stats-filters">
+      <div class="seg">${ranges.map(([v, l]) => `<button data-range="${v}" class="${S.statsRange === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <select id="statsroom"><option value="">All rooms</option>${r.allRooms.map((x) => `<option ${S.statsRoom === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
+    </div>
+    ${r.totals.plays ? `
+    <div class="tiles">
+      <div class="tile"><div class="big">${hrs(r.totals.minutes)}</div><div class="t2">listened</div></div>
+      <div class="tile"><div class="big">${r.totals.plays}</div><div class="t2">plays</div></div>
+      <div class="tile"><div class="big">${r.totals.artists}</div><div class="t2">artists</div></div>
+      <div class="tile"><div class="big">${r.totals.tracks}</div><div class="t2">different tracks</div></div>
+    </div>
+    <div class="section-head">Minutes per day</div>
+    ${bars(days.map((d) => d.minutes), days.map((d) => new Date(d.day).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })), { every: days.length > 10 ? 7 : 1 })}
+    ${S.statsRoom ? '' : `<div class="section-head">Rooms</div>
+    <div class="roombars">${r.rooms.map((x) => `<button class="roombar" data-statroom="${esc(x.room)}"><span class="rb-name">${esc(x.room)}</span><span class="rb-track"><span style="width:${(x.minutes / roomMax) * 100}%"></span></span><span class="rb-val">${hrs(x.minutes)}</span><span class="rb-sub">${x.topArtist ? `mostly ${esc(x.topArtist)}` : ''}</span></button>`).join('')}</div>`}
+    <div class="section-head">Time of day</div>
+    ${bars(r.byHour, r.byHour.map((_, h) => `${String(h).padStart(2, '0')}:00`), { every: 3, height: 90 })}
+    <div class="cols">
+      <div><div class="section-head">Top artists</div>${list(r.topArtists, 'artist')}</div>
+      <div><div class="section-head">Top albums</div>${list(r.topAlbums)}</div>
+      <div><div class="section-head">Top tracks</div>${list(r.topTracks)}</div>
+    </div>` : '<div class="hint">No listening recorded here yet. MusicBox records everything played on your Sonos rooms (including from the Sonos app) once a track has played for 30 seconds.</div>'}
+  </div>`;
+}
+
+function bindStats() {
+  const view = $('#view');
+  view.addEventListener('click', (e) => {
+    if (S.view !== 'stats') return;
+    const rb = e.target.closest('[data-range]');
+    if (rb) { S.statsRange = rb.dataset.range; return renderStats(); }
+    const rr = e.target.closest('[data-statroom]');
+    if (rr) { S.statsRoom = rr.dataset.statroom; return renderStats(); }
+  });
+  view.addEventListener('change', (e) => {
+    if (S.view === 'stats' && e.target.id === 'statsroom') { S.statsRoom = e.target.value; renderStats(); }
+  });
+}
+
+async function pin(tile) {
+  try {
+    await api('/api/quickplay/add', { tile });
+    toast(`Pinned “${tile.title}” to Quick Play`);
+  } catch (e) { toast(e.message, true); }
 }
 
 async function renderCollection(d) {
@@ -565,6 +698,9 @@ async function renderCollection(d) {
       <div class="detail-title">${esc(r.title)}</div>
       <div class="row-btns">
         <select id="collsort">${sorts.map(([v, l]) => `<option value="${v}" ${S.collSort === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        <button class="btn" data-collplay="0">${ic('play')} Play all</button>
+        <button class="btn ghost" data-collplay="1">${ic('shuffle')} Shuffle</button>
+        <button class="btn ghost" data-pintop="1">${ic('pin')} Pin</button>
         <button class="btn ghost" data-colledit="1">${ic('edit')} ${S.editColl ? 'Done' : 'Edit'}</button>
         ${S.editColl ? `<button class="btn ghost" data-collrename="1">Rename</button><button class="btn ghost danger" data-colldelete="1">Delete collection</button>` : ''}
       </div>
@@ -655,6 +791,9 @@ async function play(item, { mode = 'now', shuffle = false, start = 0, list = nul
   const g = activeGroup();
   if (!g) return toast('No speakers found', true);
   const label = { now: `Playing on ${g.name}`, next: 'Playing next', add: 'Added to queue' }[mode];
+  if (item.type === 'flow') return guard(api('/api/flow/play', { group: g.id, id: item.id, mode, shuffle, start }).then(() => toast(label)));
+  if (item.type === 'quick') return guard(api('/api/quickplay/play', { group: g.id, id: item.id }).then(() => toast(`Playing ${item.title} on ${g.name}`)));
+  if (item.type === 'collection') return guard(api(`/api/collections/${item.id}/play`, { group: g.id, shuffle }).then(() => toast(label)));
   if (item.type === 'favourite') return guard(api('/api/favourites/play', { group: g.id, id: item.id, mode }).then(() => toast(label)));
   if (item.type === 'sonosplaylist') return guard(api('/api/sonos-playlists/play', { group: g.id, id: item.id, mode }).then(() => toast(label)));
   if (item.type === 'artist' && item.source === 'apple') {
@@ -702,6 +841,23 @@ function bindBrowse() {
       b.textContent = bio.classList.contains('clamp') ? 'Read more' : 'Show less';
       return;
     }
+    if (e.target.closest('[data-qedit]')) { S.editQuick = !S.editQuick; return renderBrowse(); }
+    const qm = e.target.closest('[data-qmove]');
+    if (qm) { e.stopPropagation(); return guard(api('/api/quickplay/move', { id: qm.dataset.qid, dir: Number(qm.dataset.qmove) }).then(renderBrowse)); }
+    const qr = e.target.closest('[data-qremove]');
+    if (qr) { e.stopPropagation(); return guard(api('/api/quickplay/remove', { id: qr.dataset.qremove }).then(renderBrowse)); }
+    const qp = e.target.closest('[data-qp]');
+    if (qp) { if (S.editQuick) return; const q = S.quick.find((x) => x.id === qp.dataset.qp); return play({ type: 'quick', id: q.id, title: q.title }); }
+    const pn = e.target.closest('[data-pin]');
+    if (pn) { e.stopPropagation(); return pin(JSON.parse(pn.dataset.pin)); }
+    if (e.target.closest('[data-pintop]')) {
+      const top = S.stack[S.stack.length - 1];
+      const r = top.data || {};
+      const art = top.type === 'flow' || top.type === 'collection' ? (r.items || []).map((x) => x.art).find(Boolean) : r.art;
+      return pin({ source: top.source, type: top.type, id: top.id, title: r.title || top.title, artist: r.artist || r.subtitle || '', art });
+    }
+    const cp = e.target.closest('[data-collplay]');
+    if (cp) { const top = S.stack[S.stack.length - 1]; return play({ type: 'collection', id: top.id, title: top.title }, { shuffle: cp.dataset.collplay === '1' }); }
     if (e.target.closest('[data-newcoll]')) {
       return namePrompt('New collection', '', (name) => guard(api('/api/collections', { name }).then(() => renderBrowse())));
     }
@@ -752,6 +908,7 @@ function bindBrowse() {
       const row = more.closest('[data-item]');
       const t = { ...JSON.parse(row.dataset.item) };
       const top = S.stack[S.stack.length - 1];
+      if (top?.type === 'flow') return play(top, { start: Number(more.dataset.more) });
       const full = top?.data?.items?.[Number(more.dataset.more)] || S.lastSongs?.[Number(more.dataset.more)] || t;
       return trackMenu(full, row.dataset.ctx ? JSON.parse(row.dataset.ctx) : null, Number(more.dataset.more));
     }
@@ -813,8 +970,10 @@ function openImmersive() {
     el = document.createElement('div');
     el.id = 'immersive';
     el.className = 'immersive';
-    el.innerHTML = `<div class="im-bg"></div>
-      <div class="im-top"><button class="icon-btn" data-im="close" aria-label="Close">${ic('close')}</button><span class="im-clock"></span></div>
+    el.innerHTML = `<div class="im-bg"></div><canvas class="im-canvas"></canvas>
+      <div class="im-top"><button class="icon-btn" data-im="close" aria-label="Close">${ic('close')}</button>
+        <div class="im-modes">${[['cover', 'Cover'], ['ambient', 'Ambient'], ['milkdrop', 'Visualiser']].map(([v, l]) => `<button data-immode="${v}">${l}</button>`).join('')}</div>
+        <span class="im-clock"></span></div>
       <div class="im-main">
         <div class="im-art" data-im="close"><img alt=""></div>
         <div class="im-meta">
@@ -830,6 +989,8 @@ function openImmersive() {
       </div>`;
     document.body.appendChild(el);
     el.addEventListener('click', (e) => {
+      const m = e.target.closest('[data-immode]');
+      if (m) return setVisual(m.dataset.immode);
       const b = e.target.closest('[data-im]');
       if (!b) return;
       if (b.dataset.im === 'close') return closeImmersive();
@@ -841,8 +1002,9 @@ function openImmersive() {
   el.hidden = false;
   document.body.classList.add('im-on');
   renderImmersive();
+  setVisual(localStorage.getItem('mb.visual') || 'cover');
 }
-function closeImmersive() { const el = $('#immersive'); if (el) el.hidden = true; document.body.classList.remove('im-on'); idleReset(); }
+function closeImmersive() { stopVisual(); const el = $('#immersive'); if (el) el.hidden = true; document.body.classList.remove('im-on'); idleReset(); }
 const immersiveOpen = () => { const el = $('#immersive'); return el && !el.hidden; };
 
 let imKey = '';
@@ -866,6 +1028,7 @@ function renderImmersive() {
     imKey = key;
     const set = (u) => {
       const src = u ? artUrl(u) : PLACEHOLDER;
+      loadPalette(src);
       const im = $('.im-art img', el);
       if (im.getAttribute('src') !== src) im.src = src;
       $('.im-bg', el).style.backgroundImage = u ? `url("${artUrl(u)}")` : '';
@@ -875,6 +1038,131 @@ function renderImmersive() {
   }
 }
 setInterval(renderImmersive, 1000);
+
+// ---- Ambient and MilkDrop-style visuals ----
+// The music streams straight from the internet/Jellyfin to the speakers, so
+// the browser never hears it. Visuals follow the track instead: colours from
+// the album art, motion that pulses while playing and settles when paused.
+const V = { mode: 'cover', raf: 0, palette: ['#3a6df0', '#e0457b', '#f3a712', '#1db954'], t: 0, energy: 0, last: 0, blobs: [] };
+
+function loadPalette(src) {
+  const im = new Image();
+  im.onload = () => {
+    try {
+      const c = document.createElement('canvas');
+      c.width = c.height = 24;
+      const x = c.getContext('2d', { willReadFrequently: true });
+      x.drawImage(im, 0, 0, 24, 24);
+      const d = x.getImageData(0, 0, 24, 24).data;
+      const buckets = new Map();
+      for (let i = 0; i < d.length; i += 4) {
+        const [r, g, b] = [d[i], d[i + 1], d[i + 2]];
+        const max = Math.max(r, g, b); const min = Math.min(r, g, b);
+        const sat = max ? (max - min) / max : 0;
+        if (max < 40) continue;
+        const k = `${r >> 5},${g >> 5},${b >> 5}`;
+        const v = buckets.get(k) || { r: 0, g: 0, b: 0, n: 0, w: 0 };
+        v.r += r; v.g += g; v.b += b; v.n++; v.w += 0.3 + sat * 2;
+        buckets.set(k, v);
+      }
+      const cols = [...buckets.values()].sort((a, b) => b.w - a.w).slice(0, 5)
+        .map((v) => `rgb(${Math.round(v.r / v.n)},${Math.round(v.g / v.n)},${Math.round(v.b / v.n)})`);
+      if (cols.length >= 2) V.palette = cols;
+    } catch { /* keep the previous colours */ }
+  };
+  im.src = src;
+}
+
+function setVisual(mode) {
+  V.mode = mode;
+  localStorage.setItem('mb.visual', mode);
+  const el = $('#immersive');
+  if (!el) return;
+  el.dataset.visual = mode;
+  el.querySelectorAll('[data-immode]').forEach((b) => b.classList.toggle('on', b.dataset.immode === mode));
+  stopVisual();
+  if (mode !== 'cover') V.raf = requestAnimationFrame(frame);
+}
+function stopVisual() { cancelAnimationFrame(V.raf); V.raf = 0; }
+
+function frame(ts) {
+  V.raf = requestAnimationFrame(frame);
+  if (ts - V.last < 33) return; // ~30 fps keeps the Echo Show cool
+  const dt = Math.min(0.1, (ts - (V.last || ts)) / 1000);
+  V.last = ts;
+  const cv = $('#immersive .im-canvas');
+  if (!cv) return;
+  const scale = V.mode === 'milkdrop' ? 0.5 : 0.25;
+  const w = Math.round(cv.clientWidth * scale); const h = Math.round(cv.clientHeight * scale);
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  const x = cv.getContext('2d');
+  const playing = activeGroup()?.now?.state === 'PLAYING';
+  V.energy += ((playing ? 1 : 0.15) - V.energy) * Math.min(1, dt * 1.5);
+  V.t += dt * (0.25 + V.energy);
+  const beat = Math.pow(Math.max(0, Math.sin(V.t * Math.PI * 2 * 1.0)), 8) * V.energy; // ~one pulse a second while playing
+  if (V.mode === 'ambient') ambient(x, w, h, beat);
+  else milkdrop(x, w, h, beat);
+}
+
+function ambient(x, w, h, beat) {
+  x.globalCompositeOperation = 'source-over';
+  x.fillStyle = '#05060a';
+  x.fillRect(0, 0, w, h);
+  x.globalCompositeOperation = 'lighter';
+  const n = V.palette.length;
+  for (let i = 0; i < n + 2; i++) {
+    const c = V.palette[i % n];
+    const t = V.t * 0.12 + i * 1.7;
+    const cx = w * (0.5 + 0.38 * Math.sin(t * (0.9 + i * 0.13)));
+    const cy = h * (0.5 + 0.38 * Math.cos(t * (0.7 + i * 0.11)));
+    const r = Math.max(w, h) * (0.35 + 0.08 * Math.sin(t * 1.3) + beat * 0.03);
+    const g = x.createRadialGradient(cx, cy, 0, cx, cy, r);
+    g.addColorStop(0, c.replace('rgb', 'rgba').replace(')', ',0.55)'));
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    x.fillStyle = g;
+    x.fillRect(0, 0, w, h);
+  }
+}
+
+function milkdrop(x, w, h, beat) {
+  // Feedback: redraw the last frame slightly zoomed and rotated so trails swirl outward.
+  x.globalCompositeOperation = 'source-over';
+  x.save();
+  x.globalAlpha = 0.93;
+  x.translate(w / 2, h / 2);
+  x.rotate(0.004 + 0.01 * Math.sin(V.t * 0.21));
+  const z = 1.018 + beat * 0.025;
+  x.scale(z, z);
+  x.drawImage(x.canvas, -w / 2, -h / 2, w, h);
+  x.restore();
+  x.fillStyle = 'rgba(0,0,0,0.06)';
+  x.fillRect(0, 0, w, h);
+  // A glowing "waveform" made of layered sines, in the album's colours.
+  x.globalCompositeOperation = 'lighter';
+  const n = V.palette.length;
+  for (let k = 0; k < 2; k++) {
+    x.strokeStyle = V.palette[(Math.floor(V.t * 0.15) + k) % n];
+    x.lineWidth = 1.5 + beat * 2;
+    x.beginPath();
+    const cy = h / 2;
+    const amp = h * (0.08 + 0.12 * V.energy + beat * 0.12);
+    for (let i = 0; i <= 120; i++) {
+      const px = (i / 120) * w;
+      const a = Math.sin(i * 0.11 + V.t * 3.1 + k) * 0.6 + Math.sin(i * 0.037 - V.t * 1.7) * 0.4 + Math.sin(i * 0.31 + V.t * 5.3) * 0.15 * V.energy;
+      const py = cy + a * amp * Math.sin((i / 120) * Math.PI);
+      if (i) x.lineTo(px, py); else x.moveTo(px, py);
+    }
+    x.stroke();
+  }
+  // Rings on the pulse.
+  if (beat > 0.6) {
+    x.strokeStyle = V.palette[Math.floor(V.t) % n];
+    x.lineWidth = 2;
+    x.beginPath();
+    x.arc(w / 2, h / 2, Math.min(w, h) * (0.1 + Math.random() * 0.25), 0, Math.PI * 2);
+    x.stroke();
+  }
+}
 
 function openArtViewer(r) {
   openSheet(`<div class="artview" data-close="1"><img src="${artUrl(r.art) || PLACEHOLDER}" alt=""></div>`);
@@ -1030,7 +1318,7 @@ function init() {
     if (b.dataset.act === 'open') return setView('now');
     guard(api('/api/transport', { group: g.id, action: b.dataset.act }));
   });
-  bindNow(); bindRooms(); bindQueue(); bindBrowse();
+  bindNow(); bindRooms(); bindQueue(); bindBrowse(); bindStats();
   window.matchMedia('(min-width: 900px)').addEventListener('change', () => { if (S.view === 'now' && wide()) setView('browse'); renderMini(); });
   setView(wide() ? 'browse' : 'now');
   tickClock(); setInterval(tickClock, 10000);

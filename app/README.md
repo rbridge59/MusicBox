@@ -11,6 +11,10 @@ A web app that plays music on your **Sonos S1** speakers. It doesn't use Home As
 - **Immersive View**: tap the album art (or the ⛶ button) for full-screen, high-resolution cover art (up to 1500px) with the track, artist and simple controls. On the Echo Show it can switch on by itself after a few idle minutes while music plays.
 - **Collections**: group albums from Apple Music and Jellyfin into your own collections (Road trip, Sunday morning…). Collections, artist pages and the Jellyfin album list show the newest release first.
 - **About the music**: album and artist pages, and the ⓘ button on Now Playing, show the story of the album and artist, genres, similar artists and listener counts (from Last.fm, or Wikipedia and Jellyfin when Last.fm has nothing).
+- **For You**: your **Quick Play** tiles (pin any album, playlist, favourite, collection or mix and it starts with one tap), insights about your listening, and **My Flow** smart playlists built from what you actually play: On Repeat, your Morning/Afternoon/Evening/Late Night Mix, Rediscover, Top Artists Mix, a favourites mix for each room, and Recently Played.
+- **Stats**: hours listened, plays, artists and tracks for 7 days to all time; minutes per day; which rooms you use most and what they play; time of day; top artists, albums and tracks. Filter by room.
+- **Endless Mix**: switch it on in Now Playing and, before the queue runs out, MusicBox adds tracks similar to what's playing (Last.fm's similar tracks when it's set up, otherwise artists you play together), found in Jellyfin or Apple Music and skipping anything played in the last 3 hours.
+- **Visuals**: Immersive View has three looks: Cover, Ambient (soft moving colour from the album art) and Visualiser (a MilkDrop-style swirl). The music goes straight to the speakers, never through the browser, so the visuals follow the album colours and play/pause rather than the actual sound.
 - **Last.fm scrobbling**: the server scrobbles everything played in every room, whether or not a screen is open. Scrobbles are saved to disk first and retried until Last.fm accepts them, so a Last.fm or internet outage (or a restart) doesn't lose any. A track counts after half its length or 4 minutes, as Last.fm requires; skipped tracks and pauses don't count, and two rooms playing the same song separately count once.
 - Works on the **Echo Show 15** (two panes, large touch targets), **iPad** and **iPhone** (add it to the Home Screen and it opens full screen like an app).
 
@@ -72,7 +76,7 @@ Open the app, tap the **gear** (top right), then:
 - **Immersive View when idle** is set per screen (it's remembered by that browser), so you can turn it on for the Echo Show only.
 - **Speakers** are found automatically. If your network blocks discovery, put one or more speaker IPs in **Speaker IPs**.
 
-Settings, collections and any scrobbles waiting to be sent are saved in `/data` (`config.json`, `collections.json`, `scrobble-queue.json`) (the `./data` folder next to `docker-compose.yml`). Keep that folder when updating.
+Settings, collections, Quick Play tiles, listening history and any scrobbles waiting to be sent are saved in `/data` (`config.json`, `collections.json`, `quickplay.json`, `history.jsonl`, `scrobble-queue.json`) (the `./data` folder next to `docker-compose.yml`). Keep that folder when updating.
 
 ## Put it on your screens
 
@@ -106,6 +110,7 @@ The app has no login, so keep it on your home network and don't forward its port
 ```sh
 cd app
 npm test          # end-to-end tests against a pretend 8-room Sonos household
+node test/seed-history.js data   # optional: 60 days of pretend listening for My Flow and Stats
 npm run mock      # start the pretend speakers + Jellyfin (127.0.0.11–18, 127.0.0.30)
 SONOS_HOSTS=127.0.0.15 JELLYFIN_URL=http://127.0.0.30:8096 JELLYFIN_API_KEY=test-key npm start
 ```

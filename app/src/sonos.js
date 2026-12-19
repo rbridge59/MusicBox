@@ -312,6 +312,7 @@ export class SonosSystem extends EventEmitter {
       queueLength: Number(mi.NrTracks) || 0,
       source,
       service: serviceOf(pi.TrackURI) || serviceOf(uri),
+      trackUri: pi.TrackURI || '',
       shuffle: pm.startsWith('SHUFFLE'),
       repeat: pm === 'REPEAT_ALL' || pm === 'SHUFFLE' ? 'all' : pm.includes('REPEAT_ONE') ? 'one' : 'off',
       canSeek: source === 'queue' && hmsToSeconds(pi.TrackDuration) > 0,
@@ -328,7 +329,7 @@ export class SonosSystem extends EventEmitter {
         name: g.members.map((u) => this.players.get(u)?.name).join(' + '),
         members: g.members,
         volume: vols.length ? Math.round(vols.reduce((a, b) => a + b, 0) / vols.length) : 0,
-        now: this.status.get(g.id) || null,
+        now: publicStatus(this.status.get(g.id)),
       };
     });
     const players = [...this.players.values()]
@@ -643,6 +644,13 @@ export class SonosSystem extends EventEmitter {
     }
     return this.appleAccount;
   }
+}
+
+// The track URI can hold a Jellyfin API key, so it stays on the server.
+function publicStatus(st) {
+  if (!st) return null;
+  const { trackUri, ...rest } = st;
+  return rest;
 }
 
 function isContainer(it) {
