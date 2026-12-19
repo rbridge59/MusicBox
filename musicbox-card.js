@@ -7,7 +7,7 @@
  * No build step, no dependencies. Drop into /config/www and add as a resource.
  */
 
-const MB_VERSION = "1.0.0";
+const MB_VERSION = "1.0.1";
 const FEATURE_GROUPING = 524288; // MediaPlayerEntityFeature.GROUPING
 
 const DEFAULT_SOURCES = [
@@ -242,6 +242,12 @@ class MusicBoxCard extends HTMLElement {
         .filter((id) => id.startsWith("media_player.") && states[id].attributes.mass_player_type)
         .map((id) => ({ entity: id }));
     }
+    // `entity` may be a list: the first one that is online is used (e.g. AirPlay first, DLNA as fallback).
+    list = list.map((s) => {
+      if (!Array.isArray(s.entity)) return s;
+      const ok = (e) => states[e] && !["unavailable", "unknown"].includes(states[e].state);
+      return { ...s, entity: s.entity.find(ok) || s.entity.find((e) => states[e]) || s.entity[0] };
+    });
     return list
       .filter((s) => states[s.entity])
       .map((s) => {
@@ -446,7 +452,10 @@ class MusicBoxCard extends HTMLElement {
   }
 
   _nameOf(entity) {
-    const cfg = (this._config.speakers || []).find((s) => (typeof s === "string" ? s : s.entity) === entity);
+    const cfg = (this._config.speakers || []).find((s) => {
+      const e = typeof s === "string" ? s : s.entity;
+      return Array.isArray(e) ? e.includes(entity) : e === entity;
+    });
     return (cfg && cfg.name) || this._hass.states[entity]?.attributes.friendly_name || entity;
   }
 

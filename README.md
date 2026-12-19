@@ -22,7 +22,7 @@ It talks only to Home Assistant, using the official **Music Assistant** integrat
 | Option | Default | What it does |
 | --- | --- | --- |
 | `config_entry_id` | auto | Music Assistant config entry. Auto-detected for admin users; set it for non-admin users (e.g. a wall panel account). |
-| `speakers` | all Music Assistant players | List of `entity` (+ optional `name`). |
+| `speakers` | all Music Assistant players | List of `entity` (+ optional `name`). `entity` can be a list: the first online player is used. |
 | `show_unavailable` | `false` | Show configured speakers that are offline. |
 | `style` | glass | `aura` to match Aura domu. |
 | `theme` | `auto` | With `style: aura`: `auto` (follows `sun.sun`), `light`, `dark`, `ha` (HA dark mode). |
