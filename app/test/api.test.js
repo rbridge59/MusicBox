@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
-import { startMock, speakers, calls, lastfmMock } from './mock-sonos.js';
+import { startMock, speakers, calls, lastfmMock, appleLibMock } from './mock-sonos.js';
+import crypto from 'node:crypto';
 import { LastFm } from '../src/lastfm.js';
 import { parseDidl, hmsToSeconds } from '../src/xml.js';
 import { Jellyfin } from '../src/jellyfin.js';
@@ -40,7 +41,7 @@ before(async () => {
       ...process.env, PORT: String(PORT), DATA_DIR: data, SONOS_HOSTS: speakers[2].ip, POLL_MS: '500',
       JELLYFIN_URL: 'http://127.0.0.30:8096', JELLYFIN_API_KEY: 'test-key',
       APPLE_SEARCH_BASE: 'http://127.0.0.31:8080', APPLE_CHART_BASE: 'http://127.0.0.31:8080',
-      WIKI_BASE: 'http://127.0.0.31:8080', LASTFM_API_BASE: 'http://127.0.0.31:8080/2.0/',
+      WIKI_BASE: 'http://127.0.0.31:8080', APPLE_MUSIC_API_BASE: 'http://127.0.0.31:8080', LASTFM_API_BASE: 'http://127.0.0.31:8080/2.0/',
     },
     stdio: 'ignore',
   });
@@ -319,4 +320,37 @@ test('a failed play keeps the room\'s queue, and library shortcuts are hidden', 
   await post('/api/sonos-playlists/play', { group: BEDROOM, id: lists.items.find((p) => p.title === 'Party').id });
   const replaced = await get(`/api/queue?group=${BEDROOM}`);
   assert.equal(replaced.total, before.total);
+});
+
+test('Apple Music library: MusicKit key + sign-in shows your playlists and plays them through Sonos', async () => {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  appleLibMock.publicKey = publicKey;
+  assert.equal((await get('/api/applelib/status')).configured, false);
+  const pem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  // Pasted with its line breaks squashed, as a phone keyboard might.
+  await post('/api/settings', { appleTeamId: 'TEAM123456', appleKeyId: 'KEY1234567', appleKey: pem.replace(/\n/g, ' ') });
+  const settings = await get('/api/settings');
+  assert.ok(!JSON.stringify(settings).includes(pem.split('\n')[1]), 'key never returned');
+  assert.equal(settings.appleLibrary.configured, true);
+  assert.equal(settings.appleLibrary.signedIn, false);
+  assert.match((await get('/api/applelib/devtoken')).token, /^ey[\w-]+\.[\w-]+\.[\w-]+$/);
+  await post('/api/applelib/token', { token: 'mut-123' });
+  assert.equal((await get('/api/settings')).appleUserToken, undefined);
+  const home = await get('/api/applelib/home');
+  assert.deepEqual(home.playlists.map((p) => p.title), ['Sunday Morning', 'Road Trip']);
+  assert.deepEqual(home.albums.map((a) => a.title), ['Tusk', 'Rumours']);
+  const pl = await get('/api/applelib/playlist/p.AAA');
+  assert.deepEqual(pl.items.map((t) => t.id), ['1440656472', '1440656480']);
+  assert.equal(pl.skipped, 1);
+  calls.length = 0;
+  await post('/api/applelib/play', { group: BEDROOM, type: 'playlist', id: 'p.AAA' });
+  await sleep(300);
+  const added = calls.filter((c) => c.action === 'AddURIToQueue').map((c) => c.args.EnqueuedURI);
+  assert.ok(added[0].startsWith('x-sonos-http:song%3a1440656472.mp4?sid=204'));
+  assert.ok(added.some((u) => u.includes('1440656480')));
+  // An expired sign-in gives a clear message.
+  appleLibMock.userToken = 'other';
+  await assert.rejects(get('/api/applelib/playlist/p.AAA').then((r) => { if (r.error) throw new Error(r.error); }), /Sign in again/);
+  await post('/api/applelib/signout', {});
+  assert.equal((await get('/api/applelib/status')).signedIn, false);
 });

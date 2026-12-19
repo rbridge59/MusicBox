@@ -478,8 +478,18 @@ async function renderBrowse() {
     if (S.source === 'apple') {
       const q = S.search.apple.trim();
       if (!q) {
-        const top = await cached('apple-top', () => api('/api/apple/top')).catch(() => ({ items: [] }));
-        return put(`<div class="hint small">Search the Apple Music catalogue. Your own Apple Music playlists play from <b>Favourites</b> once you star them in the Sonos app.</div>
+        const [top, lib] = await Promise.all([
+          cached('apple-top', () => api('/api/apple/top')).catch(() => ({ items: [] })),
+          cached('apple-lib', () => api('/api/applelib/status').then((st) => (st.signedIn ? api('/api/applelib/home').then((h) => ({ ...h, st })) : { st })))
+            .catch((e) => ({ error: e.message })),
+        ]);
+        const mine = lib.playlists ? `
+          ${lib.playlists.length ? `<div class="section-head">Your playlists</div>${grid(lib.playlists)}` : ''}
+          ${lib.albums.length ? `<div class="section-head">Your albums · newest release first</div>${grid(S.allLibAlbums ? lib.albums : lib.albums.slice(0, 24))}
+            ${!S.allLibAlbums && lib.albums.length > 24 ? `<button class="btn ghost" data-liball="1">Show all ${lib.albums.length} albums</button>` : ''}` : ''}`
+          : lib.error ? `<div class="hint small">${esc(lib.error)}</div>`
+          : `<div class="hint small">Search the Apple Music catalogue. To see your own playlists and albums here, <button class="link" onclick="openSettings()">sign in with Apple Music</button> in Settings.</div>`;
+        return put(`${mine}
           ${top.items.length ? `<div class="section-head">Most played albums</div>${grid(top.items)}` : ''}`);
       }
       const r = await cached(`apple-s:${q}`, () => api(`/api/apple/search?q=${encodeURIComponent(q)}`));
@@ -550,7 +560,7 @@ function results(r) {
 async function renderDetail(d) {
   if (d.type === 'collection') return renderCollection(d);
   if (d.type === 'flow') return renderFlow(d);
-  const base = d.source === 'apple' ? '/api/apple' : '/api/jellyfin';
+  const base = { apple: '/api/apple', applelib: '/api/applelib' }[d.source] || '/api/jellyfin';
   const r = await cached(`${d.source}:${d.type}:${d.id}`, () => api(`${base}/${d.type}/${encodeURIComponent(d.id)}`));
   d.data = r;
   const when = r.released && r.released.length > 4 ? new Date(r.released).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' }) : r.year;
@@ -565,9 +575,10 @@ async function renderDetail(d) {
           <button class="btn ghost" data-play="shuffle">${ic('shuffle')} Shuffle</button>
           <button class="btn ghost" data-play="next">${ic('next2')} Play next</button>
           <button class="btn ghost" data-play="add">${ic('add')} Queue</button>
-          ${d.type === 'album' ? `<button class="btn ghost" data-addcoll="1">${ic('coll')} Collection</button>` : ''}
+          ${d.type === 'album' && d.source !== 'applelib' ? `<button class="btn ghost" data-addcoll="1">${ic('coll')} Collection</button>` : ''}
           <button class="btn ghost" data-pintop="1">${ic('pin')} Pin</button>
         </div>
+        ${r.skipped ? `<div class="small muted">${r.skipped} song${r.skipped === 1 ? ' isn\'t' : 's aren\'t'} in the Apple Music catalogue, so Sonos can't play ${r.skipped === 1 ? 'it' : 'them'}.</div>` : ''}
       </div>
     </div>`;
   const about = d.type === 'album' || d.type === 'artist' ? '<div class="about" id="about"></div>' : '';
@@ -800,7 +811,7 @@ async function play(item, { mode = 'now', shuffle = false, start = 0, list = nul
     // Apple's catalogue API can't list an artist's top songs; open the artist instead.
     return openDetail(item);
   }
-  const path = item.source === 'apple' ? '/api/apple/play' : '/api/jellyfin/play';
+  const path = { apple: '/api/apple/play', applelib: '/api/applelib/play' }[item.source] || '/api/jellyfin/play';
   const body = { group: g.id, type: item.type, id: item.id, title: item.title, mode, shuffle, start };
   if (list) body.ids = list.map((t) => ({ id: t.id, title: t.title }));
   return guard(api(path, body).then(() => toast(label)));
@@ -912,6 +923,7 @@ function bindBrowse() {
       const full = top?.data?.items?.[Number(more.dataset.more)] || S.lastSongs?.[Number(more.dataset.more)] || t;
       return trackMenu(full, row.dataset.ctx ? JSON.parse(row.dataset.ctx) : null, Number(more.dataset.more));
     }
+    if (e.target.closest('[data-liball]')) { S.allLibAlbums = true; return renderBrowse(); }
     const quick = e.target.closest('[data-quick]');
     if (quick) { e.stopPropagation(); return play(JSON.parse(quick.dataset.quick)); }
     const row = e.target.closest('[data-track]');
@@ -1217,6 +1229,29 @@ $('#sheet').addEventListener('click', (e) => {
   if (m && sheetHandler) { const h = sheetHandler; closeSheet(); h(m.dataset.m); }
 });
 
+// Apple's MusicKit JS does the sign-in in Apple's own window; MusicBox only
+// receives the resulting Music User Token and keeps it on the server.
+function loadMusicKit() {
+  if (window.MusicKit) return Promise.resolve(window.MusicKit);
+  return new Promise((resolve, reject) => {
+    const sc = document.createElement('script');
+    sc.src = 'https://js-cdn.music.apple.com/musickit/v3/musickit.js';
+    sc.async = true;
+    sc.onerror = () => reject(new Error("Couldn't load Apple's sign-in. Check this screen is online."));
+    document.addEventListener('musickitloaded', () => resolve(window.MusicKit), { once: true });
+    document.head.appendChild(sc);
+    setTimeout(() => (window.MusicKit ? resolve(window.MusicKit) : reject(new Error("Apple's sign-in didn't load"))), 20000);
+  });
+}
+async function appleSignIn() {
+  const { token } = await api('/api/applelib/devtoken');
+  const MK = await loadMusicKit();
+  await MK.configure({ developerToken: token, app: { name: 'MusicBox', build: '1.0' } });
+  const userToken = await MK.getInstance().authorize();
+  if (!userToken) throw new Error('Apple Music sign-in was cancelled');
+  await api('/api/applelib/token', { token: userToken });
+}
+
 async function openSettings() {
   const s = await api('/api/settings').catch((e) => ({ error: e.message }));
   openSheet(`<form class="settings" id="settings">
@@ -1233,7 +1268,16 @@ async function openSettings() {
     <h4>Apple Music</h4>
     <label>Store country<input name="appleCountry" maxlength="2" value="${esc(s.appleCountry)}"></label>
     <label>Sonos account number (sn)<input name="appleSn" placeholder="${s.appleAccount?.sn ? `Detected: ${esc(s.appleAccount.sn)}` : 'Auto-detect'}" value="${esc(s.appleSn)}"></label>
-    <p class="small muted">${s.appleAccount?.sn ? `Detected from your Sonos favourites (sn=${esc(s.appleAccount.sn)}).` : 'Star one Apple Music item in the Sonos app so MusicBox can detect your Apple Music account.'}</p>
+    <p class="small muted">${s.appleAccount?.sn ? `Detected from your Sonos favourites or playlists (sn=${esc(s.appleAccount.sn)}).` : 'Found automatically the first time you play from Apple Music, from your Sonos favourites or saved Sonos playlists.'}</p>
+    <h4>Your Apple Music library</h4>
+    <div class="small">${s.appleLibrary?.signedIn ? 'Signed in. Your playlists and albums are in the Apple Music tab.' : s.appleLibrary?.configured ? 'MusicKit key saved. Now sign in with your Apple ID.' : 'Add your MusicKit key from developer.apple.com, then sign in.'}</div>
+    <label>Team ID<input name="appleTeamId" placeholder="10 characters, from Membership details" value="${esc(s.appleTeamId)}"></label>
+    <label>Key ID<input name="appleKeyId" placeholder="10 characters, from Keys" value="${esc(s.appleKeyId)}"></label>
+    <label>MusicKit key (.p8 file contents)<textarea name="appleKey" rows="3" placeholder="${s.appleKey ? 'Key saved. Paste a new one to replace it.' : '-----BEGIN PRIVATE KEY----- …'}"></textarea></label>
+    <div class="row-btns">
+      ${s.appleLibrary?.signedIn ? '<button type="button" class="btn ghost" id="am-signout">Sign out of Apple Music</button>' : `<button type="button" class="btn ghost" id="am-signin" ${s.appleLibrary?.configured ? '' : 'disabled'}>Sign in with Apple Music</button>`}
+    </div>
+    <p class="small muted">The key stays on your MusicBox server. Sonos still plays through the Apple Music account linked in the Sonos app; songs you uploaded yourself that aren't in Apple's catalogue are skipped. MusicBox has no login of its own, so anyone on your home network can browse and play your library.</p>
     <h4>Last.fm scrobbling</h4>
     <div id="lfm-status" class="small">${lfmStatus(s.lastfm)}</div>
     <label>API key<input name="lastfmApiKey" placeholder="From last.fm/api/account/create" value="${esc(s.lastfmApiKey)}"></label>
@@ -1272,6 +1316,8 @@ async function openSettings() {
       });
     } catch (err) { toast(err.message, true); }
   });
+  $('#am-signin')?.addEventListener('click', () => guard(appleSignIn().then(() => { S.cache.clear(); toast('Signed in to Apple Music'); openSettings(); })));
+  $('#am-signout')?.addEventListener('click', () => guard(api('/api/applelib/signout', {}).then(() => { S.cache.clear(); openSettings(); })));
   $('#lfm-disconnect')?.addEventListener('click', () => guard(api('/api/lastfm/disconnect', {}).then(openSettings)));
   $('#lfm-flush')?.addEventListener('click', () => guard(api('/api/lastfm/flush', {}).then((st) => { $('#lfm-status').innerHTML = lfmStatus(st); })));
   $('#settings').addEventListener('submit', (e) => {
