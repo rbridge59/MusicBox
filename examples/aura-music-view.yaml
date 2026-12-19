@@ -15,21 +15,21 @@ cards:
     config_entry_id: 01KMRD02JZA6CQDMFRXK3CAJM7   # Music Assistant
     speakers:
       # Your 8 Sonos S1 rooms. Where a room lists two players, the first one that is
-      # online is used: AirConnect (AirSonos) "Room+" players group in sync,
-      # the DLNA "Media Renderer" ones are the fallback.
+      # online is used: the Music Assistant Sonos S1 players (named "... Media Renderer",
+      # they group in sync), then the AirConnect (AirSonos) "Room+" players as a fallback.
       - name: Bedroom
-        entity: [media_player.bedroom_2, media_player.bedroom_sonos_play_1_media_renderer]
+        entity: [media_player.bedroom_sonos_play_1_media_renderer, media_player.bedroom_2]
       - name: Conservatory
-        entity: [media_player.conservatory_2, media_player.conservatory_sonos_zp100_media_renderer]
+        entity: [media_player.conservatory_sonos_zp100_media_renderer, media_player.conservatory_2]
       - name: Front1
-        entity: [media_player.front2, media_player.front2_sonos_play_1_media_renderer]
+        entity: [media_player.front2_sonos_play_1_media_renderer, media_player.front2]
       - name: Frontroom2
         entity: [media_player.front1_sonos_play_1_media_renderer]
       - name: Kitchen
-        entity: [media_player.turntable_3, media_player.kitchen_sonos_play_3_media_renderer]
+        entity: [media_player.kitchen_sonos_play_3_media_renderer, media_player.turntable_3]
       - name: Projector
-        entity: [media_player.turntable_2, media_player.projector_sonos_play_5_media_renderer]
+        entity: [media_player.projector_sonos_play_5_media_renderer, media_player.turntable_2]
       - name: Turntable
-        entity: [media_player.mirror_airplay, media_player.turntable_sonos_connect_media_renderer]
+        entity: [media_player.turntable_sonos_connect_media_renderer, media_player.mirror_airplay]
       - name: TV
-        entity: [media_player.tv, media_player.tv_sonos_playbar_media_renderer]
+        entity: [media_player.tv_sonos_playbar_media_renderer, media_player.tv]
