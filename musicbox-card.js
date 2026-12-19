@@ -7,7 +7,7 @@
  * No build step, no dependencies. Drop into /config/www and add as a resource.
  */
 
-const MB_VERSION = "1.0.1";
+const MB_VERSION = "1.1.0";
 const FEATURE_GROUPING = 524288; // MediaPlayerEntityFeature.GROUPING
 
 const DEFAULT_SOURCES = [
@@ -319,6 +319,10 @@ class MusicBoxCard extends HTMLElement {
           <section class="pane browse" data-pane="browse">
             <div class="tabs">
               <button data-tab="library">${icon("library")}<span>Library</span></button>
+              ${this._config.sources
+                .map((src, i) => (src.prefix && src.prefix !== "library" && src.tab !== false
+                  ? `<button data-tab="src-${i}">${icon("nowPlaying")}<span>${esc(src.name)}</span></button>` : ""))
+                .join("")}
               <button data-tab="search">${icon("search")}<span>Search</span></button>
               <button data-tab="queue">${icon("queue")}<span>Queue</span></button>
               <button data-tab="speakers">${icon("speaker")}<span>Speakers</span></button>
@@ -554,13 +558,20 @@ class MusicBoxCard extends HTMLElement {
     root.querySelectorAll("[data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === this._tab));
     const body = root.querySelector(".tab-body");
     if (this._tab === "library") body.innerHTML = this._libraryHtml();
-    else if (this._tab === "search") body.innerHTML = this._searchHtml();
+    else if (this._tab === "search") {
+      this._source = 0;
+      body.innerHTML = this._searchHtml(false);
+    } else if (this._tab.startsWith("src-")) {
+      this._source = Number(this._tab.slice(4));
+      body.innerHTML = this._searchHtml(true);
+      if (!this._playlists) this._loadPlaylists();
+    }
     else if (this._tab === "speakers") {
       body.innerHTML = `<div class="speakers-wrap"><div class="section-head"><span>Choose where to play</span>
         <span class="actions"><button class="link" data-act="sel-none">Clear</button></span></div><div class="speakers"></div></div>`;
       this._renderSpeakers();
     } else body.innerHTML = this._queueHtml();
-    if (this._tab === "search") {
+    if (this._tab === "search" || this._tab.startsWith("src-")) {
       const input = root.querySelector(".search-input");
       if (input && !this._searchResults) setTimeout(() => input.focus(), 50);
     }
@@ -598,13 +609,35 @@ class MusicBoxCard extends HTMLElement {
       </div>`;
   }
 
-  _searchHtml() {
+  async _loadPlaylists() {
+    if (!this._entryId || this._playlistsLoading) return;
+    this._playlistsLoading = true;
+    try {
+      const res = await this._service(
+        "music_assistant", "get_library",
+        { config_entry_id: this._entryId, media_type: "playlist", limit: 48, order_by: "last_played_desc" },
+        undefined, true
+      );
+      this._playlists = res?.items || [];
+    } catch (e) {
+      this._playlists = [];
+    } finally {
+      this._playlistsLoading = false;
+      if (this._tab.startsWith("src-")) this._renderTab();
+    }
+  }
+
+  _searchHtml(scoped) {
+    const srcName = this._config.sources[this._source]?.name || "";
     const kinds = [
       ["all", "Everything"], ["artists", "Artists"], ["albums", "Albums"], ["tracks", "Songs"], ["playlists", "Playlists"], ["radio", "Radio"],
     ];
     let results = "";
     if (this._searchLoading) results = `<div class="loading">Searching\u2026</div>`;
-    else if (this._searchResults) {
+    else if (scoped && !this._searchResults) {
+      results = `<div class="hint">Search ${esc(srcName)} for any artist, album, song or playlist.</div>` +
+        (this._playlists && this._playlists.length ? `<h3>Your playlists</h3>${this._gridHtml(this._playlists, "pl")}` : "");
+    } else if (this._searchResults) {
       const groups = [
         ["artists", "Artists"], ["albums", "Albums"], ["tracks", "Songs"], ["playlists", "Playlists"], ["radio", "Radio"],
       ].filter(([k]) => this._searchType === "all" || this._searchType === k);
@@ -619,9 +652,9 @@ class MusicBoxCard extends HTMLElement {
     }
     return `
       <div class="toolbar">
-        <div class="searchbox">${icon("search")}<input class="search-input" type="search" placeholder="Artists, albums, songs\u2026" value="${esc(this._searchTerm)}" enterkeyhint="search"></div>
+        <div class="searchbox">${icon("search")}<input class="search-input" type="search" placeholder="${scoped ? `Search ${esc(srcName)}\u2026` : "Artists, albums, songs\u2026"}" value="${esc(this._searchTerm)}" enterkeyhint="search"></div>
       </div>
-      <div class="toolbar">${this._sourceChips()}</div>
+      ${scoped ? "" : `<div class="toolbar">${this._sourceChips()}</div>`}
       <div class="toolbar"><div class="chips">${kinds
         .map(([k, l]) => `<button class="chip ${k === this._searchType ? "on" : ""}" data-act="searchtype" data-type="${k}">${l}</button>`)
         .join("")}</div></div>
@@ -773,7 +806,7 @@ class MusicBoxCard extends HTMLElement {
   }
 
   _findItem(uri) {
-    const pools = [this._libItems];
+    const pools = [this._libItems, this._playlists || []];
     if (this._searchResults) Object.values(this._searchResults).forEach((v) => Array.isArray(v) && pools.push(v));
     for (const p of pools) {
       const hit = p.find((x) => x.uri === uri);
@@ -1133,7 +1166,10 @@ input[type=range]::-moz-range-thumb { width: 18px; height: 18px; border-radius: 
 
 /* browse */
 .pane.browse { padding: 0; }
-.tabs { display: flex; gap: 6px; padding: 14px 14px 6px; }
+.tabs { display: flex; gap: 6px; padding: 14px 14px 6px; overflow-x: auto; scrollbar-width: none; flex: none; }
+.tabs::-webkit-scrollbar { display: none; }
+.tabs button { white-space: nowrap; flex: none; }
+.hint { padding: 18px 6px 4px; color: var(--mb-muted); font-size: 14px; }
 .tabs button { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-radius: 999px; color: var(--mb-muted); font-weight: 600; font-size: 14px; }
 .tabs button .ic { width: 20px; height: 20px; }
 .tabs button.on { background: rgba(255,255,255,.12); color: var(--mb-fg); }
