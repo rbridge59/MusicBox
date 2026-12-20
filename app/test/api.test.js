@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
-import { startMock, speakers, calls, lastfmMock, appleLibMock, startCastMock, castMock } from './mock-sonos.js';
+import { startMock, speakers, calls, lastfmMock, appleLibMock, startCastMock, castMock, spotifyMock } from './mock-sonos.js';
 import crypto from 'node:crypto';
 import { LastFm } from '../src/lastfm.js';
 import { parseDidl, hmsToSeconds } from '../src/xml.js';
@@ -45,7 +45,7 @@ before(async () => {
       ...process.env, PORT: String(PORT), DATA_DIR: data, SONOS_HOSTS: speakers[2].ip, POLL_MS: '500',
       JELLYFIN_URL: 'http://127.0.0.30:8096', JELLYFIN_API_KEY: 'test-key',
       APPLE_SEARCH_BASE: 'http://127.0.0.31:8080', APPLE_CHART_BASE: 'http://127.0.0.31:8080',
-      WIKI_BASE: 'http://127.0.0.31:8080', APPLE_MUSIC_API_BASE: 'http://127.0.0.31:8080', APPLE_RETRY_MS: '5', CAST_HOSTS: '127.0.0.40', CAST_TLS: 'false', ALEXA_SKIP_VERIFY: 'true', ALEXA_SKILL_ID: 'amzn1.ask.skill.test', PUBLIC_URL: 'http://127.0.0.1:18090', LASTFM_API_BASE: 'http://127.0.0.31:8080/2.0/',
+      WIKI_BASE: 'http://127.0.0.31:8080', APPLE_MUSIC_API_BASE: 'http://127.0.0.31:8080', APPLE_RETRY_MS: '5', SPOTIFY_API_BASE: 'http://127.0.0.31:8080/spotify', SPOTIFY_ACCOUNTS_BASE: 'http://127.0.0.31:8080/spaccounts', CAST_HOSTS: '127.0.0.40', CAST_TLS: 'false', ALEXA_SKIP_VERIFY: 'true', ALEXA_SKILL_ID: 'amzn1.ask.skill.test', PUBLIC_URL: 'http://127.0.0.1:18090', LASTFM_API_BASE: 'http://127.0.0.31:8080/2.0/',
     },
     stdio: 'ignore',
   });
@@ -108,7 +108,7 @@ test('Apple Music songs and albums use the Sonos Apple Music service with the de
 
 test('favourites: radio plays directly, playlists go through the queue', async () => {
   const fav = await get('/api/favourites');
-  assert.equal(fav.items.length, 5);
+  assert.equal(fav.items.length, 6);
   calls.length = 0;
   await post('/api/favourites/play', { group: BEDROOM, id: 'FV:2/1' });
   assert.ok(calls.find((c) => c.action === 'SetAVTransportURI' && c.args.CurrentURI.startsWith('x-sonosapi-stream:s24940')));
@@ -480,4 +480,55 @@ test('hostile paths: malformed escapes and dot segments are refused and the serv
   }
   assert.equal(await raw('/alexa/stream/abc?e=1&s=x'), 403);
   assert.equal((await fetch(base + '/healthz')).status, 200);
+});
+
+test('Spotify: PKCE sign-in, your playlists and albums, search, and play through Sonos with the linked account', async () => {
+  assert.equal((await get('/api/spotify/status')).configured, false);
+  await post('/api/settings', { spotifyClientId: 'sp-client' });
+  const login = await post('/api/spotify/login', { origin: 'http://example' });
+  const u = new URL(login.url);
+  assert.equal(u.pathname, '/spaccounts/authorize');
+  assert.equal(u.searchParams.get('client_id'), 'sp-client');
+  assert.equal(u.searchParams.get('code_challenge_method'), 'S256');
+  assert.equal(u.searchParams.get('redirect_uri'), 'http://127.0.0.1:18090/api/spotify/callback');
+  // A wrong state is refused; the right one signs in and goes back to the app.
+  const bad = await fetch(`${base}/api/spotify/callback?code=good-code&state=nope`, { redirect: 'manual' });
+  assert.match(bad.headers.get('location'), /spotify_error=/);
+  const cb = await fetch(`${base}/api/spotify/callback?code=good-code&state=${u.searchParams.get('state')}`, { redirect: 'manual' });
+  assert.equal(cb.status, 302);
+  assert.equal(cb.headers.get('location'), '/?spotify=connected');
+  const st = await get('/api/spotify/status');
+  assert.equal(st.signedIn, true);
+  assert.equal(st.user, 'Russell');
+  const settings = await get('/api/settings');
+  assert.ok(!JSON.stringify(settings).includes('rt-1'), 'the refresh token stays on the server');
+
+  const home = await get('/api/spotify/home');
+  assert.deepEqual(home.playlists.map((p) => p.title), ['Sunday Sofa', 'Road Trip']);
+  assert.deepEqual(home.albums.map((a) => a.title), ['Mordechai', 'Con Todo El Mundo']);
+  assert.equal(home.albums[0].art, 'https://i.scdn.co/image/big');
+  const r = await get('/api/spotify/search?q=khruangbin');
+  assert.equal(r.songs[0].title, 'Time (You and I)');
+  assert.deepEqual(r.playlists.map((p) => p.id), ['PL9']);
+  const pl = await get('/api/spotify/playlist/PL1');
+  assert.deepEqual(pl.items.map((t) => t.id), ['3TRK2', '3TRK3']);
+
+  // Albums go to Sonos as one container; the sn comes from the Spotify favourite.
+  calls.length = 0;
+  await post('/api/spotify/play', { group: BEDROOM, type: 'album', id: '2X5fAv', title: 'Mordechai' });
+  await sleep(300);
+  let added = calls.filter((c) => c.action === 'AddURIToQueue').map((c) => c.args);
+  assert.equal(added[0].EnqueuedURI, 'x-rincon-cpcontainer:1004206cspotify%3aalbum%3a2X5fAv');
+  assert.match(added[0].EnqueuedURIMetaData, /SA_RINCON3079_X_#Svc3079-0-Token/);
+  // Starting part-way through a playlist queues its tracks.
+  calls.length = 0;
+  await post('/api/spotify/play', { group: BEDROOM, type: 'playlist', id: 'PL1', title: 'Sunday Sofa', start: 1 });
+  await sleep(300);
+  added = calls.filter((c) => c.action === 'AddURIToQueue').map((c) => c.args.EnqueuedURI);
+  assert.deepEqual(added, ['x-sonos-spotify:spotify%3atrack%3a3TRK2?sid=12&flags=8224&sn=5', 'x-sonos-spotify:spotify%3atrack%3a3TRK3?sid=12&flags=8224&sn=5']);
+  assert.equal((await get('/api/settings')).spotifyAccount.sn, '5');
+
+  await post('/api/spotify/signout', {});
+  assert.equal((await get('/api/spotify/status')).signedIn, false);
+  assert.ok(spotifyMock.tokens.every((t) => !t.client_secret), 'PKCE: no client secret is ever sent');
 });

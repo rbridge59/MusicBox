@@ -134,6 +134,7 @@ export function serviceOf(uri) {
   if (sid === '254') return 'TuneIn';
   if (sid === '303') return 'BBC Sounds';
   if (sid === '12') return 'Spotify';
+  if (sid === '201') return 'Amazon Music';
   if (/\/Audio\/[^/]+\/stream/i.test(uri || '')) return 'Jellyfin';
   return '';
 }
@@ -152,6 +153,7 @@ export class SonosSystem extends EventEmitter {
     this.lastTopology = 0;
     this.knownHosts = new Set(seeds);
     this.appleAccount = null; // {sn, token}
+    this.spotifyAccount = null; // {sn, token}
     this.error = '';
   }
 
@@ -722,6 +724,7 @@ export class SonosSystem extends EventEmitter {
   // Sonos uses for the household's Apple Music login. We learn it from any
   // Apple Music favourite or queue item.
   learnAppleAccount(items) {
+    this.learnSpotifyAccount(items);
     for (const it of items) {
       const text = `${it.uri} ${it.resMD || ''}`;
       if (!/sid=204\b/.test(text) && !text.includes('52231')) continue;
@@ -735,6 +738,40 @@ export class SonosSystem extends EventEmitter {
         return;
       }
     }
+  }
+
+  // Spotify (service id 12) works the same way, with its own sn.
+  learnSpotifyAccount(items) {
+    if (this.spotifyAccount?.sn) return;
+    for (const it of items) {
+      const text = `${it.uri} ${unescapeXml(it.resMD || '')}`;
+      if (!/sid=12\b/.test(text) && !text.includes('Svc3079') && !text.includes('Svc2311')) continue;
+      const sn = /sid=12&[^"<\s]*?sn=(\d+)/.exec(text)?.[1] || /[?&]sn=(\d+)/.exec(it.uri || '')?.[1];
+      const token = /(SA_RINCON(?:3079|2311)_[^<"]*)/.exec(text)?.[1];
+      if (sn) { this.spotifyAccount = { sn, token: token || '' }; return; }
+    }
+  }
+
+  async detectSpotifyAccount() {
+    if (this.spotifyAccount?.sn) return this.spotifyAccount;
+    try { await this.favourites(); } catch {}
+    if (this.spotifyAccount?.sn) return this.spotifyAccount;
+    try {
+      for (const pl of await this.playlists()) {
+        this.learnSpotifyAccount(await this.browse(pl.id, 200).catch(() => []));
+        if (this.spotifyAccount?.sn) return this.spotifyAccount;
+      }
+    } catch {}
+    for (const g of this.groups) {
+      try {
+        const r = await soap(this.host(g.coordinator), 'ContentDirectory', 'Browse', {
+          ObjectID: 'Q:0', BrowseFlag: 'BrowseDirectChildren', Filter: '*', StartingIndex: 0, RequestedCount: 200, SortCriteria: '',
+        });
+        this.learnSpotifyAccount(parseDidl(r.Result));
+        if (this.spotifyAccount?.sn) break;
+      } catch {}
+    }
+    return this.spotifyAccount;
   }
 
   async detectAppleAccount() {
