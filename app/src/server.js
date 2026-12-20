@@ -333,10 +333,17 @@ route('POST', '/api/applelib/token', async ({ body }) => {
   saveConfig({ appleUserToken: token });
   return appleLib.status();
 });
-route('POST', '/api/applelib/signout', async () => { saveConfig({ appleUserToken: '' }); return appleLib.status(); });
+route('POST', '/api/applelib/signout', async () => { saveConfig({ appleUserToken: '' }); appleHomeCache = { playlists: null, albums: null }; return appleLib.status(); });
+// One refused page shouldn't blank the whole library: show what loaded and
+// fall back to the last good copy of anything that didn't.
+let appleHomeCache = { playlists: null, albums: null };
 route('GET', '/api/applelib/home', async () => {
-  const [playlists, albums] = await Promise.all([appleLib.playlists(), appleLib.albums()]);
-  return { playlists, albums };
+  const [pl, al] = await Promise.allSettled([appleLib.playlists(), appleLib.albums()]);
+  if (pl.status === 'fulfilled') appleHomeCache.playlists = pl.value;
+  if (al.status === 'fulfilled') appleHomeCache.albums = al.value;
+  const failed = [pl, al].find((r) => r.status === 'rejected');
+  if (failed && !appleHomeCache.playlists && !appleHomeCache.albums) throw failed.reason;
+  return { playlists: appleHomeCache.playlists || [], albums: appleHomeCache.albums || [], ...(failed ? { warning: failed.reason.message } : {}) };
 });
 route('GET', '/api/applelib/playlist/:id', async ({ params }) => appleLib.playlist(params.id));
 route('GET', '/api/applelib/album/:id', async ({ params }) => appleLib.album(params.id));
@@ -688,9 +695,9 @@ async function handle(req, res) {
   } catch (e) {
     log.warn(`${req.method} ${pathname}: ${e.message}`);
     let status = e.status && e.status < 600 && e.status >= 400 ? e.status : 500;
-    // Cloudflare swaps the body of a 502/504 for its own page, which hides the
+    // Cloudflare swaps the body of a 502/503/504 for its own page, which hides the
     // real reason (a speaker or Jellyfin problem) from the app. 424 passes through.
-    if (status === 502 || status === 504) status = 424;
+    if (status === 502 || status === 503 || status === 504) status = 424;
     send(res, status, { error: e.message });
   }
 }

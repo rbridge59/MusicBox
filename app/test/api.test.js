@@ -45,7 +45,7 @@ before(async () => {
       ...process.env, PORT: String(PORT), DATA_DIR: data, SONOS_HOSTS: speakers[2].ip, POLL_MS: '500',
       JELLYFIN_URL: 'http://127.0.0.30:8096', JELLYFIN_API_KEY: 'test-key',
       APPLE_SEARCH_BASE: 'http://127.0.0.31:8080', APPLE_CHART_BASE: 'http://127.0.0.31:8080',
-      WIKI_BASE: 'http://127.0.0.31:8080', APPLE_MUSIC_API_BASE: 'http://127.0.0.31:8080', CAST_HOSTS: '127.0.0.40', CAST_TLS: 'false', ALEXA_SKIP_VERIFY: 'true', ALEXA_SKILL_ID: 'amzn1.ask.skill.test', PUBLIC_URL: 'http://127.0.0.1:18090', LASTFM_API_BASE: 'http://127.0.0.31:8080/2.0/',
+      WIKI_BASE: 'http://127.0.0.31:8080', APPLE_MUSIC_API_BASE: 'http://127.0.0.31:8080', APPLE_RETRY_MS: '5', CAST_HOSTS: '127.0.0.40', CAST_TLS: 'false', ALEXA_SKIP_VERIFY: 'true', ALEXA_SKILL_ID: 'amzn1.ask.skill.test', PUBLIC_URL: 'http://127.0.0.1:18090', LASTFM_API_BASE: 'http://127.0.0.31:8080/2.0/',
     },
     stdio: 'ignore',
   });
@@ -350,6 +350,15 @@ test('Apple Music library: MusicKit key + sign-in shows your playlists and plays
   const home = await get('/api/applelib/home');
   assert.deepEqual(home.playlists.map((p) => p.title), ['Sunday Morning', 'Road Trip']);
   assert.deepEqual(home.albums.map((a) => a.title), ['Tusk', 'Rumours']);
+  // Apple's gateway sometimes refuses a good request with an empty 401; MusicBox retries.
+  appleLibMock.refuseNext = 3;
+  assert.deepEqual((await get('/api/applelib/home')).playlists.map((p) => p.title), ['Sunday Morning', 'Road Trip']);
+  assert.equal(appleLibMock.refuseNext, 0);
+  appleLibMock.refuseNext = 100;
+  const busy = await fetch(`${base}/api/applelib/playlist/p.AAA`);
+  assert.equal(busy.status, 424);
+  assert.match((await busy.json()).error, /busy/);
+  appleLibMock.refuseNext = 0;
   const pl = await get('/api/applelib/playlist/p.AAA');
   assert.deepEqual(pl.items.map((t) => t.id), ['1440656472', '1440656480']);
   assert.equal(pl.skipped, 1);
