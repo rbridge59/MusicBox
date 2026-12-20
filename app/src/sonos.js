@@ -133,7 +133,7 @@ export function serviceOf(uri) {
   if (sid === '204') return 'Apple Music';
   if (sid === '254') return 'TuneIn';
   if (sid === '303') return 'BBC Sounds';
-  if (sid === '12') return 'Spotify';
+  if (sid === '12' || sid === '9') return 'Spotify';
   if (sid === '201') return 'Amazon Music';
   if (/\/Audio\/[^/]+\/stream/i.test(uri || '')) return 'Jellyfin';
   return '';
@@ -740,15 +740,18 @@ export class SonosSystem extends EventEmitter {
     }
   }
 
-  // Spotify (service id 12) works the same way, with its own sn.
+  // Spotify works the same way, with its own sn. Older (S1) households use
+  // service id 9 for Spotify, newer ones 12, so the id is learned too.
   learnSpotifyAccount(items) {
     if (this.spotifyAccount?.sn) return;
     for (const it of items) {
       const text = `${it.uri} ${unescapeXml(it.resMD || '')}`;
-      if (!/sid=12\b/.test(text) && !text.includes('Svc3079') && !text.includes('Svc2311')) continue;
-      const sn = /sid=12&[^"<\s]*?sn=(\d+)/.exec(text)?.[1] || /[?&]sn=(\d+)/.exec(it.uri || '')?.[1];
+      const m = /x-sonos-spotify:[^"<\s]*?[?&]sid=(\d+)[^"<\s]*?[?&]sn=(\d+)/.exec(text)
+        || /[?&]sid=(9|12)&[^"<\s]*?sn=(\d+)/.exec(text);
+      if (!m) continue;
       const token = /(SA_RINCON(?:3079|2311)_[^<"]*)/.exec(text)?.[1];
-      if (sn) { this.spotifyAccount = { sn, token: token || '' }; return; }
+      this.spotifyAccount = { sid: m[1], sn: m[2], token: token || '' };
+      return;
     }
   }
 

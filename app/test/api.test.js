@@ -519,14 +519,20 @@ test('Spotify: PKCE sign-in, your playlists and albums, search, and play through
   await sleep(300);
   let added = calls.filter((c) => c.action === 'AddURIToQueue').map((c) => c.args);
   assert.equal(added[0].EnqueuedURI, 'x-rincon-cpcontainer:1004206cspotify%3aalbum%3a2X5fAv');
-  assert.match(added[0].EnqueuedURIMetaData, /SA_RINCON3079_X_#Svc3079-0-Token/);
+  assert.match(added[0].EnqueuedURIMetaData, /SA_RINCON2311_X_#Svc2311-0-Token/);
   // Starting part-way through a playlist queues its tracks.
   calls.length = 0;
   await post('/api/spotify/play', { group: BEDROOM, type: 'playlist', id: 'PL1', title: 'Sunday Sofa', start: 1 });
   await sleep(300);
   added = calls.filter((c) => c.action === 'AddURIToQueue').map((c) => c.args.EnqueuedURI);
-  assert.deepEqual(added, ['x-sonos-spotify:spotify%3atrack%3a3TRK2?sid=12&flags=8224&sn=5', 'x-sonos-spotify:spotify%3atrack%3a3TRK3?sid=12&flags=8224&sn=5']);
+  assert.deepEqual(added, ['x-sonos-spotify:spotify%3atrack%3a3TRK2?sid=9&flags=8224&sn=5', 'x-sonos-spotify:spotify%3atrack%3a3TRK3?sid=9&flags=8224&sn=5']);
   assert.equal((await get('/api/settings')).spotifyAccount.sn, '5');
+  assert.equal((await get('/api/settings')).spotifyAccount.sid, '9');
+  // Newer households use service 12 with account type 3079.
+  const { Spotify } = await import('../src/spotify.js');
+  const sp12 = new Spotify({ getConfig: () => ({}), saveConfig: () => {} }).sonosItem('song', 'abc', 'X', { sid: '12', sn: '2' });
+  assert.equal(sp12.uri, 'x-sonos-spotify:spotify%3atrack%3aabc?sid=12&flags=8224&sn=2');
+  assert.match(sp12.metadata, /SA_RINCON3079_X_#Svc3079-0-Token/);
 
   await post('/api/spotify/signout', {});
   assert.equal((await get('/api/spotify/status')).signedIn, false);

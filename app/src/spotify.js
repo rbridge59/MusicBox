@@ -1,6 +1,6 @@
 // Spotify: search, your playlists and saved albums through Spotify's Web API,
 // played on Sonos through the Spotify account already linked in the Sonos app
-// (service id 12). Sign-in uses Spotify's PKCE flow, so only a Client ID is
+// (service id 12, or 9 on older households). Sign-in uses Spotify's PKCE flow, so only a Client ID is
 // needed (no client secret). The refresh token stays on the server.
 
 import crypto from 'node:crypto';
@@ -9,9 +9,10 @@ import { escapeXml } from './xml.js';
 const API = () => process.env.SPOTIFY_API_BASE || 'https://api.spotify.com';
 const ACCOUNTS = () => process.env.SPOTIFY_ACCOUNTS_BASE || 'https://accounts.spotify.com';
 const SCOPES = 'playlist-read-private playlist-read-collaborative user-library-read user-read-private';
-// Sonos's Spotify account type is 2311 in Europe and 3079 in the US; the real one is
-// learned from the household's own Spotify items when there are any.
-const DEFAULT_TOKEN = 'SA_RINCON2311_X_#Svc2311-0-Token';
+// Sonos's Spotify service id is 9 on older (S1) households and 12 on newer
+// ones; its account type is sid*256+7 (2311 or 3079). Both are learned from
+// the household's own Spotify items when there are any.
+const tokenFor = (sid) => { const t = Number(sid) * 256 + 7; return `SA_RINCON${t}_X_#Svc${t}-0-Token`; };
 const b64url = (buf) => Buffer.from(buf).toString('base64').replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
 const fail = (msg, status = 400) => Object.assign(new Error(msg), { status });
 
@@ -203,11 +204,12 @@ export class Spotify {
   // ---- Sonos URIs ----
   sonosItem(type, id, title, account) {
     const sn = account?.sn || this.getConfig().spotifySn || '1';
-    const token = account?.token || DEFAULT_TOKEN;
+    const sid = account?.sid || '9';
+    const token = account?.token || tokenFor(sid);
     const kind = { album: ['1004206c', 'object.container.album.musicAlbum'], playlist: ['1006206c', 'object.container.playlistContainer'] }[type];
     const spotifyUri = encodeURIComponent(`spotify:${type === 'song' ? 'track' : type}:${id}`).replace(/%3A/g, '%3a');
     const metaId = kind ? `${kind[0]}${spotifyUri}` : `00032020${spotifyUri}`;
-    const uri = kind ? `x-rincon-cpcontainer:${metaId}` : `x-sonos-spotify:${spotifyUri}?sid=12&flags=8224&sn=${sn}`;
+    const uri = kind ? `x-rincon-cpcontainer:${metaId}` : `x-sonos-spotify:${spotifyUri}?sid=${sid}&flags=8224&sn=${sn}`;
     const metadata = '<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" '
       + 'xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">'
       + `<item id="${escapeXml(metaId)}" parentID="" restricted="true"><dc:title>${escapeXml(title || '')}</dc:title>`
