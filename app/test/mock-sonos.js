@@ -319,7 +319,7 @@ function lastfm(req, res, url, body, json) {
 }
 
 // ---- pretend Apple Music library API (MusicKit) ----
-export const appleLibMock = { publicKey: null, userToken: 'mut-123' };
+export const appleLibMock = { publicKey: null, userToken: 'mut-123', refuseNext: 0 };
 function verifyJwt(auth) {
   const [h, p, sig] = String(auth || '').replace(/^Bearer /, '').split('.');
   if (!sig || !appleLibMock.publicKey) return false;
@@ -329,8 +329,9 @@ function verifyJwt(auth) {
   return ok && header.alg === 'ES256' && header.kid === 'KEY1234567' && payload.iss === 'TEAM123456' && payload.exp > Date.now() / 1000;
 }
 function appleLibraryMock(req, res, url, json) {
+  if (appleLibMock.refuseNext > 0) { appleLibMock.refuseNext--; res.writeHead(401); return res.end(); }
   if (!verifyJwt(req.headers.authorization) || req.headers['music-user-token'] !== appleLibMock.userToken) {
-    res.writeHead(401); return res.end('{}');
+    res.writeHead(401, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ errors: [{ status: '401', title: 'Unauthorized' }] }));
   }
   const art = { url: 'http://127.0.0.11:1400/getaa?u=lib&s={w}x{h}' };
   const song = (id, name, catalogId, n) => ({ id, type: 'library-songs', attributes: { name, artistName: 'Fleetwood Mac', albumName: 'Rumours', trackNumber: n, durationInMillis: 200000, artwork: art, playParams: { id, kind: 'song', isLibrary: true, ...(catalogId ? { catalogId } : {}) } } });

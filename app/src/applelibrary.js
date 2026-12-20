@@ -11,6 +11,8 @@
 import crypto from 'node:crypto';
 
 const api = () => process.env.APPLE_MUSIC_API_BASE || 'https://api.music.apple.com';
+const RETRIES = 5;
+const RETRY_MS = Number(process.env.APPLE_RETRY_MS || 300);
 const b64url = (buf) => Buffer.from(buf).toString('base64').replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
 
 function artwork(a, size = 600) {
@@ -58,11 +60,27 @@ export class AppleLibrary {
   async call(path) {
     const c = this.getConfig();
     if (!this.signedIn) throw Object.assign(new Error('Sign in with Apple Music in Settings first'), { status: 400 });
-    const res = await fetch(api() + path, {
-      headers: { Authorization: `Bearer ${this.developerToken()}`, 'Music-User-Token': c.appleUserToken },
-      signal: AbortSignal.timeout(10000),
-    });
+    // Apple sometimes refuses a valid request (401/403, especially while a new
+    // key is still spreading across its servers) and then accepts the same one
+    // a moment later, so try a few times before telling the user.
+    let res;
+    for (let attempt = 0; ; attempt++) {
+      res = await fetch(api() + path, {
+        headers: { Authorization: `Bearer ${this.developerToken()}`, 'Music-User-Token': c.appleUserToken },
+        signal: AbortSignal.timeout(10000),
+      });
+      const retryable = [401, 403, 429, 500, 502, 503, 504].includes(res.status);
+      if (!retryable || attempt >= RETRIES) break;
+      await res.arrayBuffer().catch(() => {});
+      await new Promise((r) => setTimeout(r, RETRY_MS * (attempt + 1)));
+    }
     if (res.status === 401 || res.status === 403) {
+      // A real refusal comes with Apple's JSON errors; an empty body is Apple's
+      // gateway turning the request away, which passes on its own.
+      const text = await res.text().catch(() => '');
+      if (!text.trim() || text.trim() === '{}') {
+        throw Object.assign(new Error('Apple Music is busy right now. Try again in a moment.'), { status: 503 });
+      }
       throw Object.assign(new Error('Apple Music sign-in has expired or the key was refused. Sign in again in Settings.'), { status: 401 });
     }
     if (!res.ok) throw new Error(`Apple Music library request failed (${res.status})`);
