@@ -106,6 +106,7 @@ Everything in Settings can also be set in `docker-compose.yml`. Values saved in 
 | `APPLE_TEAM_ID` | | Apple Developer Team ID, for your own Apple Music library (or set it in Settings). |
 | `APPLE_KEY_ID` | | MusicKit key ID. |
 | `APPLE_KEY_FILE` | | Path to the MusicKit `.p8` key inside the container (mount it read-only), instead of pasting it in Settings. |
+| `SPOTIFY_CLIENT_ID` | | Client ID of your Spotify developer app (or paste it in Settings). |
 | `APP_TITLE` | `MusicBox` | Title in the header. |
 | `LASTFM_API_KEY`, `LASTFM_SECRET` | | Last.fm API account (connect your Last.fm user in Settings). |
 | `LASTFM_SCROBBLE_RADIO` | `false` | Also scrobble radio stations. |
@@ -136,6 +137,22 @@ With a paid Apple Developer membership, MusicBox can show your own Apple Music p
 
 Your playlists and albums then appear in the Apple Music tab. Sonos still plays through the Apple Music account linked in the Sonos app, so library songs are played by their catalogue ID; songs you uploaded yourself that aren't in Apple's catalogue are skipped. Apple's sign-in may need the https address rather than a plain http LAN address.
 
+## Spotify
+
+Search Spotify, browse your own playlists and saved albums, and play them on any Sonos room. Sonos plays through the
+Spotify account already linked in the Sonos app (MusicBox learns that link from a Spotify favourite, a saved Sonos
+playlist or a queue that holds Spotify songs).
+
+1. At developer.spotify.com › Dashboard, **Create app** (any name). Tick **Web API**. Add the Redirect URI
+   `https://music.example.com/api/spotify/callback` (your public address, https). Save.
+2. Copy the app's **Client ID** into MusicBox Settings › Spotify, then **Sign in with Spotify**. There's no client
+   secret: sign-in uses PKCE, and the refresh token stays on your server.
+
+Spotify's Personal tier (new apps) needs the app owner to have Premium and returns at most 10 search results per type.
+
+Amazon Music has no public API, so it can't be searched here. Amazon playlists and albums you star in the Sonos app
+show and play under **Favourites**, and now-playing labels them *Amazon Music*.
+
 ## Sound settings and Google speakers
 
 - **Sound:** in Rooms, the sliders button on each room sets bass, treble and loudness (and night sound and speech enhancement on a Playbar). "Use bass and treble in every room" copies them to all rooms.
@@ -163,6 +180,7 @@ It needs MusicBox reachable over https (for example a Cloudflare Tunnel), becaus
 3. **Interfaces:** turn on **Audio Player**.
 4. **JSON Editor:** paste [`alexa/interaction-model.json`](alexa/interaction-model.json), then *Save* and *Build*.
 5. **Endpoint:** HTTPS, `https://music.example.com/alexa`, certificate option
-   *My development endpoint has a certificate from a trusted certificate authority*.
+   *My development endpoint is a sub-domain of a domain that has a wildcard certificate from a certificate authority*
+   (Cloudflare's certificate is a wildcard; pick *trusted certificate authority* only if yours names the exact host).
 6. **Test tab:** set testing to *Development*. The skill then works on every Alexa device on your Amazon account, with no publishing.
 7. In MusicBox Settings › Alexa, enter the public address and the skill ID (shown at the top of the skill's page).

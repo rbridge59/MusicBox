@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { SonosSystem } from './sonos.js';
 import { AppleMusic } from './apple.js';
 import { AppleLibrary } from './applelibrary.js';
+import { Spotify } from './spotify.js';
 import { CastManager } from './cast.js';
 import { AlexaSkill } from './alexa.js';
 import { Readable } from 'node:stream';
@@ -61,6 +62,7 @@ const envConfig = {
   alexaSkillId: process.env.ALEXA_SKILL_ID || '',
   publicUrl: process.env.PUBLIC_URL || '',
   appleKeyId: process.env.APPLE_KEY_ID || '',
+  spotifyClientId: process.env.SPOTIFY_CLIENT_ID || '',
   appleKey: (() => { try { return process.env.APPLE_KEY_FILE ? fs.readFileSync(process.env.APPLE_KEY_FILE, 'utf8') : ''; } catch { return ''; } })(),
   title: process.env.APP_TITLE || 'MusicBox',
   lastfmApiKey: process.env.LASTFM_API_KEY || '',
@@ -81,6 +83,7 @@ const config = () => {
 function saveConfig(patch) {
   const allowed = ['sonosHosts', 'jellyfinUrl', 'jellyfinApiKey', 'jellyfinUser', 'jellyfinQuality', 'appleCountry', 'appleSn', 'title',
     'appleTeamId', 'appleKeyId', 'appleKey', 'appleUserToken', 'alexaSkillId', 'publicUrl',
+    'spotifyClientId', 'spotifyRefreshToken', 'spotifyUser', 'spotifySn',
     'lastfmApiKey', 'lastfmSecret', 'lastfmSession', 'lastfmUser', 'lastfmEnabled', 'lastfmRadio'];
   const secret = ['jellyfinApiKey', 'lastfmSecret', 'lastfmApiKey', 'appleKey'];
   for (const k of allowed) {
@@ -98,6 +101,7 @@ const sonos = new SonosSystem({ seeds: seeds(), pollMs: Number(process.env.POLL_
 const apple = new AppleMusic(config);
 const appleLib = new AppleLibrary(config);
 const jellyfin = new Jellyfin(config);
+const spotify = new Spotify({ getConfig: config, saveConfig, log });
 const lastfm = new LastFm({ getConfig: config, saveConfig, dataDir: DATA_DIR, log });
 const info = new Info({ lastfm, getConfig: config, log });
 const cast = new CastManager({ hosts: (process.env.CAST_HOSTS || '').split(/[\s,;]+/).filter(Boolean), log });
@@ -356,6 +360,52 @@ async function playAppleLibrary(body) {
 }
 route('POST', '/api/applelib/play', async ({ body }) => playAppleLibrary(body));
 
+// Spotify (search + your library through Spotify's Web API; Sonos plays it
+// through the Spotify account linked in the Sonos app)
+route('GET', '/api/spotify/status', async () => ({ ...spotify.status(), account: sonos.spotifyAccount }));
+route('POST', '/api/spotify/login', async ({ body }) => spotify.login(String(body.origin || '')));
+route('GET', '/api/spotify/callback', async ({ query }) => {
+  try {
+    if (query.get('error')) throw new Error(query.get('error') === 'access_denied' ? 'Spotify sign-in was cancelled' : `Spotify said: ${query.get('error')}`);
+    await spotify.callback(query.get('code') || '', query.get('state') || '');
+    return { __redirect: '/?spotify=connected' };
+  } catch (e) {
+    log.warn(`spotify sign-in: ${e.message}`);
+    return { __redirect: `/?spotify_error=${encodeURIComponent(e.message)}` };
+  }
+});
+route('POST', '/api/spotify/signout', async () => spotify.signOut());
+route('GET', '/api/spotify/home', async () => spotify.home());
+route('GET', '/api/spotify/search', async ({ query }) => spotify.search(query.get('q') || ''));
+route('GET', '/api/spotify/album/:id', async ({ params }) => spotify.album(params.id));
+route('GET', '/api/spotify/artist/:id', async ({ params }) => spotify.artist(params.id));
+route('GET', '/api/spotify/playlist/:id', async ({ params }) => spotify.playlist(params.id));
+async function playSpotify(body) {
+  const account = await sonos.detectSpotifyAccount();
+  if (!account?.sn && !config().spotifySn) {
+    throw Object.assign(new Error('Spotify isn\'t linked in your Sonos app yet. Add it there (Settings › Services), then try again.'), { status: 400 });
+  }
+  let start = Number(body.start) || 0;
+  let items;
+  if ((body.type === 'album' || body.type === 'playlist') && !body.shuffle && !start) {
+    items = [spotify.sonosItem(body.type, body.id, body.title, account)];
+  } else if (body.type === 'album' || body.type === 'playlist') {
+    let tracks = (await spotify[body.type](body.id)).items.filter((t) => t.playable !== false);
+    if (body.shuffle) { tracks = shuffled(tracks); start = 0; }
+    items = tracks.map((t) => spotify.sonosItem('song', t.id, t.title, account));
+  } else if (body.type === 'artist') {
+    const a = await spotify.artist(body.id);
+    if (!a.items[0]) throw Object.assign(new Error('No albums found'), { status: 404 });
+    return playSpotify({ ...body, type: 'album', id: a.items[0].id, title: a.items[0].title, shuffle: true });
+  } else if (Array.isArray(body.ids) && body.ids.length) {
+    items = body.ids.map((t) => spotify.sonosItem('song', t.id, t.title, account));
+  } else {
+    items = [spotify.sonosItem('song', body.id, body.title, account)];
+  }
+  return sonos.playItems(body.group, items, body.mode || 'now', start);
+}
+route('POST', '/api/spotify/play', async ({ body }) => playSpotify(body));
+
 // Jellyfin
 route('GET', '/api/jellyfin/albums', async ({ query }) => jellyfin.albums({ start: Number(query.get('start')) || 0, sort: query.get('sort') || 'recent' }));
 route('GET', '/api/jellyfin/artists', async ({ query }) => jellyfin.artists({ start: Number(query.get('start')) || 0 }));
@@ -388,6 +438,9 @@ route('GET', '/api/settings', async () => {
     lastfmSecret: c.lastfmSecret ? '••••••••' : '',
     appleKey: c.appleKey ? '•••••••• key saved' : '',
     appleUserToken: undefined,
+    spotifyRefreshToken: undefined,
+    spotify: spotify.status(),
+    spotifyAccount: sonos.spotifyAccount,
     appleLibrary: appleLib.status(),
     alexa: alexa.status(),
     lastfmSession: undefined,
@@ -400,6 +453,7 @@ route('POST', '/api/settings', async ({ body }) => {
   saveConfig(body);
   sonos.seeds = seeds();
   seeds().forEach((h) => sonos.knownHosts.add(h));
+  if ('spotifySn' in body && body.spotifySn) sonos.spotifyAccount = { ...(sonos.spotifyAccount || {}), sn: String(body.spotifySn) };
   if ('appleSn' in body && body.appleSn) sonos.appleAccount = { ...(sonos.appleAccount || {}), sn: String(body.appleSn) };
   sonos.refreshTopology().catch(() => {});
   broadcast();
@@ -552,6 +606,7 @@ route('POST', '/api/quickplay/play', async ({ body }) => {
   if (q.type === 'flow') return playFlow(base);
   if (q.type === 'collection') return playCollection(body.group, q.ref, !!body.shuffle);
   if (q.source === 'applelib') return playAppleLibrary(base);
+  if (q.source === 'spotify') return playSpotify(base);
   if (q.source === 'apple') {
     if (q.type === 'artist') {
       const a = await apple.artist(q.ref);
@@ -568,6 +623,7 @@ async function playCollection(group, id, shuffle) {
   let items = [];
   for (const a of [...c.albums].sort(byReleased)) {
     if (a.source === 'apple') items.push(apple.sonosItem('album', a.id, a.title, await sonos.detectAppleAccount()));
+    else if (a.source === 'spotify') items.push(spotify.sonosItem('album', a.id, a.title, await sonos.detectSpotifyAccount()));
     else { try { items.push(...(await jellyfin.tracksFor('album', a.id)).map((t) => jellyfin.sonosItem(t))); } catch {} }
   }
   if (shuffle) items = shuffled(items);
@@ -691,6 +747,7 @@ async function handle(req, res) {
       throw Object.assign(new Error('Google devices can play your Jellyfin music only. Apple Music, favourites and Sonos playlists play on Sonos rooms.'), { status: 400 });
     }
     const out = await r.handler({ req, body, query: url.searchParams, params });
+    if (out && out.__redirect) { res.writeHead(302, { Location: out.__redirect, 'Cache-Control': 'no-store' }); return res.end(); }
     send(res, 200, out ?? { ok: true });
   } catch (e) {
     log.warn(`${req.method} ${pathname}: ${e.message}`);

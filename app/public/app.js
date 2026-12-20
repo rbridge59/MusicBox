@@ -32,6 +32,7 @@ const ICON = {
   full: '<path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/>',
   edit: '<path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/>',
   star: '<path d="M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/>',
+  spotify: '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm4.6 14.4a.6.6 0 0 1-.9.2c-2.4-1.5-5.4-1.8-8.9-1a.6.6 0 1 1-.3-1.2c3.9-.9 7.2-.5 9.9 1.1.3.2.4.6.2.9zm1.2-2.7a.8.8 0 0 1-1.1.3c-2.7-1.7-6.9-2.2-10.1-1.2a.8.8 0 1 1-.5-1.5c3.7-1.1 8.3-.6 11.4 1.3.4.2.5.7.3 1.1zm.1-2.8C14.7 9 9.4 8.8 6.3 9.7a.9.9 0 1 1-.5-1.8c3.5-1.1 9.4-.9 13.1 1.4a.9.9 0 0 1-1 1.6z"/>',
   apple: '<path d="M17.05 20.28c-.98.95-2.05.8-3.08.35-1.09-.46-2.09-.48-3.24 0-1.44.62-2.2.44-3.06-.35C2.79 15.25 3.51 7.59 9.05 7.31c1.35.07 2.29.74 3.08.8 1.18-.24 2.31-.93 3.57-.84 1.51.12 2.65.72 3.4 1.8-3.12 1.87-2.38 5.98.48 7.13-.57 1.5-1.31 2.99-2.54 4.09zM12.03 7.25c-.15-2.23 1.66-4.07 3.74-4.25.29 2.58-2.34 4.5-3.74 4.25z"/>',
   jelly: '<path d="M12 2C9.3 2 1.6 15.6 2.9 18.2 4.2 20.8 19.8 20.8 21.1 18.2 22.4 15.6 14.7 2 12 2zm5.8 14.8c-.9 1.6-10.7 1.6-11.6 0-.9-1.6 3.9-10.2 5.8-10.2s6.7 8.6 5.8 10.2zM12 9.4c-1.1 0-3.2 3.9-2.7 4.7.4.8 5 .8 5.4 0 .5-.8-1.6-4.7-2.7-4.7z"/>',
 };
@@ -48,7 +49,7 @@ const S = {
   statsRange: '30d', statsRoom: '', editQuick: false,
   jfTab: 'albums', jfSort: localStorage.getItem('mb.jfsort') || 'released', collSort: localStorage.getItem('mb.collsort') || 'released', editColl: false,
   stack: [], // browse detail pages [{source, type, id, title}]
-  search: { foryou: '', favourites: '', apple: '', jellyfin: '', collections: '' },
+  search: { foryou: '', favourites: '', apple: '', spotify: '', jellyfin: '', collections: '' },
   cache: new Map(),
   queue: null,
   dragging: new Set(),
@@ -503,11 +504,12 @@ function browseHeader() {
         <button data-src="foryou" class="${src === 'foryou' ? 'on' : ''}">${ic('flow')} For You</button>
         <button data-src="favourites" class="${src === 'favourites' ? 'on' : ''}">${ic('star')} Favourites</button>
         <button data-src="apple" class="${src === 'apple' ? 'on' : ''}">${ic('apple')} Apple Music</button>
+        <button data-src="spotify" class="${src === 'spotify' ? 'on' : ''}">${ic('spotify')} Spotify</button>
         <button data-src="jellyfin" class="${src === 'jellyfin' ? 'on' : ''}">${ic('jelly')} Jellyfin</button>
         <button data-src="collections" class="${src === 'collections' ? 'on' : ''}">${ic('coll')} Collections</button>
       </div>
       ${top ? `<div class="crumb"><button class="icon-btn" data-back="1">${ic('back')}</button><span>${esc(top.title || '')}</span></div>`
-    : src === 'foryou' ? '' : `<label class="search">${ic('search')}<input type="search" id="q" placeholder="${src === 'apple' ? 'Search Apple Music' : src === 'jellyfin' ? 'Search your Jellyfin library' : src === 'collections' ? 'Filter collections' : 'Filter favourites'}" value="${esc(S.search[src])}" autocomplete="off" enterkeyhint="search"></label>`}
+    : src === 'foryou' ? '' : `<label class="search">${ic('search')}<input type="search" id="q" placeholder="${src === 'apple' ? 'Search Apple Music' : src === 'spotify' ? 'Search Spotify' : src === 'jellyfin' ? 'Search your Jellyfin library' : src === 'collections' ? 'Filter collections' : 'Filter favourites'}" value="${esc(S.search[src])}" autocomplete="off" enterkeyhint="search"></label>`}
       ${!top && src === 'jellyfin' && S.jellyfin && !S.search.jellyfin ? `<div class="subtabs">
         ${['albums', 'artists', 'playlists'].map((t) => `<button data-jf="${t}" class="${S.jfTab === t ? 'on' : ''}">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}
         ${S.jfTab === 'albums' ? `<select id="jfsort">${[['released', 'Newest release first'], ['recent', 'Recently added'], ['name', 'A–Z'], ['artist', 'Artist']].map(([v, l]) => `<option value="${v}" ${S.jfSort === v ? 'selected' : ''}>${l}</option>`).join('')}</select>` : ''}
@@ -559,6 +561,20 @@ async function renderBrowse() {
       }
       const r = await cached(`apple-s:${q}`, () => api(`/api/apple/search?q=${encodeURIComponent(q)}`));
       return put(results(r));
+    }
+    if (S.source === 'spotify') {
+      const st = await cached('sp-status', () => api('/api/spotify/status'));
+      if (!st.signedIn) {
+        return put(`<div class="hint">${st.configured ? 'Sign in with Spotify to search it and see your playlists and albums.' : 'Connect Spotify in Settings: add your Spotify app\'s Client ID, then sign in.'}</div><button class="btn" onclick="openSettings()">Open Settings</button>`);
+      }
+      const q = S.search.spotify.trim();
+      if (q) return put(results(await cached(`sp-s:${q}`, () => api(`/api/spotify/search?q=${encodeURIComponent(q)}`))));
+      const h = await cached('sp-home', () => api('/api/spotify/home'));
+      return put(`${h.warning ? `<div class="hint small">${esc(h.warning)}</div>` : ''}
+        ${h.playlists.length ? `<div class="section-head">Your playlists</div>${grid(h.playlists)}` : ''}
+        ${h.albums.length ? `<div class="section-head">Your albums · newest release first</div>${grid(S.allSpAlbums ? h.albums : h.albums.slice(0, 24))}
+          ${!S.allSpAlbums && h.albums.length > 24 ? `<button class="btn ghost" data-spall="1">Show all ${h.albums.length} albums</button>` : ''}` : ''}
+        ${!h.playlists.length && !h.albums.length ? '<div class="hint">No playlists or saved albums yet. Search Spotify above.</div>' : ''}`);
     }
     if (S.source === 'collections') {
       const r = await api('/api/collections');
@@ -625,7 +641,7 @@ function results(r) {
 async function renderDetail(d) {
   if (d.type === 'collection') return renderCollection(d);
   if (d.type === 'flow') return renderFlow(d);
-  const base = { apple: '/api/apple', applelib: '/api/applelib' }[d.source] || '/api/jellyfin';
+  const base = { apple: '/api/apple', applelib: '/api/applelib', spotify: '/api/spotify' }[d.source] || '/api/jellyfin';
   const r = await cached(`${d.source}:${d.type}:${d.id}`, () => api(`${base}/${d.type}/${encodeURIComponent(d.id)}`));
   d.data = r;
   const when = r.released && r.released.length > 4 ? new Date(r.released).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' }) : r.year;
@@ -876,7 +892,7 @@ async function play(item, { mode = 'now', shuffle = false, start = 0, list = nul
     // Apple's catalogue API can't list an artist's top songs; open the artist instead.
     return openDetail(item);
   }
-  const path = { apple: '/api/apple/play', applelib: '/api/applelib/play' }[item.source] || '/api/jellyfin/play';
+  const path = { apple: '/api/apple/play', applelib: '/api/applelib/play', spotify: '/api/spotify/play' }[item.source] || '/api/jellyfin/play';
   const body = { group: g.id, type: item.type, id: item.id, title: item.title, mode, shuffle, start };
   if (list) body.ids = list.map((t) => ({ id: t.id, title: t.title }));
   return guard(api(path, body).then(() => toast(label)));
@@ -989,6 +1005,7 @@ function bindBrowse() {
       return trackMenu(full, row.dataset.ctx ? JSON.parse(row.dataset.ctx) : null, Number(more.dataset.more));
     }
     if (e.target.closest('[data-liball]')) { S.allLibAlbums = true; return renderBrowse(); }
+    if (e.target.closest('[data-spall]')) { S.allSpAlbums = true; return renderBrowse(); }
     const quick = e.target.closest('[data-quick]');
     if (quick) { e.stopPropagation(); return play(JSON.parse(quick.dataset.quick)); }
     const row = e.target.closest('[data-track]');
@@ -998,7 +1015,7 @@ function bindBrowse() {
       // A song in search results: play it and keep the rest of the results queued after it.
       const songs = S.lastSongs || [];
       const t = songs[i];
-      if (t && t.source === 'apple') return play(t, { list: songs.slice(i, i + 50) });
+      if (t && (t.source === 'apple' || t.source === 'spotify')) return play(t, { list: songs.slice(i, i + 50) });
       return play(t || JSON.parse(row.dataset.item));
     }
     const card = e.target.closest('[data-item]');
@@ -1343,11 +1360,19 @@ async function openSettings() {
       ${s.appleLibrary?.signedIn ? '<button type="button" class="btn ghost" id="am-signout">Sign out of Apple Music</button>' : `<button type="button" class="btn ghost" id="am-signin" ${s.appleLibrary?.configured ? '' : 'disabled'}>Sign in with Apple Music</button>`}
     </div>
     <p class="small muted">The key stays on your MusicBox server. Sonos still plays through the Apple Music account linked in the Sonos app; songs you uploaded yourself that aren't in Apple's catalogue are skipped. MusicBox has no login of its own, so anyone on your home network can browse and play your library.</p>
+    <h4>Spotify</h4>
+    <div class="small">${s.spotify?.signedIn ? `Signed in${s.spotify.user ? ` as <b>${esc(s.spotify.user)}</b>` : ''}. Your playlists and albums are in the Spotify tab.` : s.spotify?.configured ? 'Client ID saved. Now sign in with Spotify.' : 'Create a free app at developer.spotify.com, then paste its Client ID here.'}</div>
+    <label>Spotify Client ID<input name="spotifyClientId" placeholder="32 characters, from your app's Settings" value="${esc(s.spotifyClientId)}"></label>
+    <p class="small muted">In your Spotify app, add this Redirect URI: <b>${esc(`${(s.publicUrl || location.origin).replace(/\/+$/, '')}/api/spotify/callback`)}</b></p>
+    <div class="row-btns">
+      ${s.spotify?.signedIn ? '<button type="button" class="btn ghost" id="sp-signout">Sign out of Spotify</button>' : '<button type="button" class="btn ghost" id="sp-signin">Sign in with Spotify</button>'}
+    </div>
+    <p class="small muted">${s.spotifyAccount?.sn ? `Sonos plays it through the Spotify account linked in the Sonos app (sn=${esc(s.spotifyAccount.sn)}).` : 'Sonos plays it through the Spotify account linked in the Sonos app. MusicBox finds that link from a Spotify favourite, saved Sonos playlist or queue.'}</p>
     <h4>Alexa</h4>
     <div class="small">${s.alexa?.configured ? `Alexa skill connected. Say "Alexa, ask MusicBox to play Rumours".` : 'Play your Jellyfin music on Echo and Alexa devices by voice.'}</div>
     <label>Public address<input name="publicUrl" placeholder="https://music.russellbridge.co.uk" value="${esc(s.publicUrl)}"></label>
     <label>Alexa skill ID<input name="alexaSkillId" placeholder="amzn1.ask.skill.…" value="${esc(s.alexaSkillId)}"></label>
-    ${s.alexa?.endpoint ? `<p class="small muted">Skill endpoint: <b>${esc(s.alexa.endpoint)}</b> (certificate: "My development endpoint has a certificate from a trusted certificate authority").</p>` : ''}
+    ${s.alexa?.endpoint ? `<p class="small muted">Skill endpoint: <b>${esc(s.alexa.endpoint)}</b> (certificate: "My development endpoint is a sub-domain of a domain that has a wildcard certificate from a certificate authority").</p>` : ''}
     <p class="small muted">Alexa only plays your Jellyfin music. Apple Music stays on Sonos.</p>
     <h4>Last.fm scrobbling</h4>
     <div id="lfm-status" class="small">${lfmStatus(s.lastfm)}</div>
@@ -1389,6 +1414,12 @@ async function openSettings() {
   });
   $('#am-signin')?.addEventListener('click', () => guard(appleSignIn().then(() => { S.cache.clear(); toast('Signed in to Apple Music'); openSettings(); })));
   $('#am-signout')?.addEventListener('click', () => guard(api('/api/applelib/signout', {}).then(() => { S.cache.clear(); openSettings(); })));
+  $('#sp-signin')?.addEventListener('click', () => guard((async () => {
+    await api('/api/settings', formData());
+    const r = await api('/api/spotify/login', { origin: location.origin });
+    location.href = r.url;
+  })()));
+  $('#sp-signout')?.addEventListener('click', () => guard(api('/api/spotify/signout', {}).then(() => { S.cache.clear(); openSettings(); })));
   $('#lfm-disconnect')?.addEventListener('click', () => guard(api('/api/lastfm/disconnect', {}).then(openSettings)));
   $('#lfm-flush')?.addEventListener('click', () => guard(api('/api/lastfm/flush', {}).then((st) => { $('#lfm-status').innerHTML = lfmStatus(st); })));
   $('#settings').addEventListener('submit', (e) => {
@@ -1437,7 +1468,14 @@ function init() {
   });
   bindNow(); bindRooms(); bindQueue(); bindBrowse(); bindStats();
   window.matchMedia('(min-width: 900px)').addEventListener('change', () => { if (S.view === 'now' && wide()) setView('browse'); renderMini(); });
-  setView(wide() ? 'browse' : 'now');
+  // Back from Spotify's sign-in page.
+  const back = new URLSearchParams(location.search);
+  if (back.has('spotify') || back.has('spotify_error')) {
+    history.replaceState(null, '', '/');
+    S.source = 'spotify'; localStorage.setItem('mb.source', 'spotify');
+    setTimeout(() => (back.has('spotify_error') ? toast(back.get('spotify_error'), true) : toast('Signed in to Spotify')), 300);
+    setView('browse');
+  } else setView(wide() ? 'browse' : 'now');
   tickClock(); setInterval(tickClock, 10000);
   connect();
   idleReset();

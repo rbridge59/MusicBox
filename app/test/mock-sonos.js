@@ -60,13 +60,14 @@ const FAVS = [
   { title: 'Classic FM', desc: 'TuneIn', uri: 'x-sonosapi-stream:s8439?sid=254&flags=8224&sn=0', cls: 'object.item.audioItem.audioBroadcast', color: 5 },
   { title: 'Friday Night Mix', desc: 'Apple Music playlist', uri: 'x-rincon-cpcontainer:1006206cplaylist%3apl.def?sid=204&flags=8300&sn=3', cls: 'object.container.playlistContainer', color: 6 },
   { title: 'Folders', desc: 'From Music Library', uri: '', cls: 'object.container', color: 2, type: 'shortcut' },
+  { title: 'Discover Weekly', desc: 'Spotify playlist', uri: 'x-rincon-cpcontainer:1006206cspotify%3aplaylist%3a37i9dQZEVXcX?sid=12&flags=8300&sn=5', cls: 'object.container.playlistContainer', color: 4, token: 'SA_RINCON3079_X_#Svc3079-0-Token' },
 ];
 
 function browse(s, objectId) {
   let items = '';
   let n = 0;
   if (objectId === 'FV:2') {
-    items = FAVS.map((f, i) => `<item id="FV:2/${i}" parentID="FV:2" restricted="false"><dc:title>${esc(f.title)}</dc:title><upnp:class>object.itemobject.item.sonos-favorite</upnp:class><r:ordinal>${i}</r:ordinal><res protocolInfo="x:*:*:*">${esc(f.uri)}</res><upnp:albumArtURI>/getaa?s=1&amp;u=${encodeURIComponent(f.title)}</upnp:albumArtURI><r:type>${f.type || 'instantPlay'}</r:type><r:description>${esc(f.desc)}</r:description><r:resMD>${esc(`<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="x" parentID="y" restricted="true"><dc:title>${esc(f.title)}</dc:title><upnp:class>${f.cls}</upnp:class><desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">SA_RINCON52231_X_#Svc52231-0-Token</desc></item></DIDL-Lite>`)}</r:resMD></item>`).join('');
+    items = FAVS.map((f, i) => `<item id="FV:2/${i}" parentID="FV:2" restricted="false"><dc:title>${esc(f.title)}</dc:title><upnp:class>object.itemobject.item.sonos-favorite</upnp:class><r:ordinal>${i}</r:ordinal><res protocolInfo="x:*:*:*">${esc(f.uri)}</res><upnp:albumArtURI>/getaa?s=1&amp;u=${encodeURIComponent(f.title)}</upnp:albumArtURI><r:type>${f.type || 'instantPlay'}</r:type><r:description>${esc(f.desc)}</r:description><r:resMD>${esc(`<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="x" parentID="y" restricted="true"><dc:title>${esc(f.title)}</dc:title><upnp:class>${f.cls}</upnp:class><desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">${f.token || 'SA_RINCON52231_X_#Svc52231-0-Token'}</desc></item></DIDL-Lite>`)}</r:resMD></item>`).join('');
     n = FAVS.length;
   } else if (objectId === 'SQ:') {
     items = '<container id="SQ:1" parentID="SQ:" restricted="true"><dc:title>Party</dc:title><res protocolInfo="file:*:audio/mpegurl:*">file:///jffs/settings/savedqueues.rsq#1</res><upnp:class>object.container.playlistContainer</upnp:class></container>'
@@ -349,6 +350,40 @@ function appleLibraryMock(req, res, url, json) {
   res.writeHead(404); return res.end('{}');
 }
 
+// ---- pretend Spotify accounts + Web API (under /spaccounts and /spotify) ----
+export const spotifyMock = { tokens: [], refresh: 'rt-1', access: 'at-1' };
+function spotifyApi(req, res, url, body, json) {
+  const p = url.pathname;
+  if (p === '/spaccounts/api/token') {
+    const f = new URLSearchParams(body);
+    spotifyMock.tokens.push(Object.fromEntries(f));
+    if (f.get('client_id') !== 'sp-client') { res.writeHead(400); return res.end('{"error":"invalid_client"}'); }
+    if (f.get('grant_type') === 'authorization_code' && f.get('code') === 'good-code' && f.get('code_verifier')) {
+      return json({ access_token: spotifyMock.access, refresh_token: spotifyMock.refresh, expires_in: 3600 });
+    }
+    if (f.get('grant_type') === 'refresh_token' && f.get('refresh_token') === spotifyMock.refresh) return json({ access_token: spotifyMock.access, expires_in: 3600 });
+    res.writeHead(400); return res.end('{"error":"invalid_grant"}');
+  }
+  if (req.headers.authorization !== `Bearer ${spotifyMock.access}`) { res.writeHead(401); return res.end('{}'); }
+  const base = 'http://127.0.0.31:8080/spotify';
+  const img = [{ url: 'https://i.scdn.co/image/big', width: 640 }, { url: 'https://i.scdn.co/image/small', width: 64 }];
+  const album = (id, name, date) => ({ id, name, release_date: date, total_tracks: 2, images: img, artists: [{ name: 'Khruangbin' }] });
+  const track = (id, name, n, a) => ({ id, type: 'track', name, track_number: n, duration_ms: 200000, artists: [{ name: 'Khruangbin' }], album: a, explicit: false });
+  const A1 = album('2X5fAv', 'Mordechai', '2020-06-26');
+  const A2 = album('7fvYk1', 'Con Todo El Mundo', '2018-01-26');
+  if (p === '/spotify/v1/me') return json({ id: 'russ', display_name: 'Russell' });
+  if (p === '/spotify/v1/me/playlists') {
+    if (!url.searchParams.get('offset')) return json({ items: [{ id: 'PL1', name: 'Sunday Sofa', images: img, owner: { display_name: 'Russell' } }], next: `${base}/v1/me/playlists?offset=1&limit=50` });
+    return json({ items: [{ id: 'PL2', name: 'Road Trip', images: [], owner: { display_name: 'Russell' } }], next: null });
+  }
+  if (p === '/spotify/v1/me/albums') return json({ items: [{ album: A2 }, { album: A1 }], next: null });
+  if (p === '/spotify/v1/search') return json({ tracks: { items: [track('3TRK1', 'Time (You and I)', 1, A1)] }, albums: { items: [A1] }, artists: { items: [{ id: 'ART1', name: 'Khruangbin', images: img, genres: ['psych'] }] }, playlists: { items: [null, { id: 'PL9', name: 'Psych Mix', images: img, owner: { display_name: 'Spotify' } }] } });
+  if (p === '/spotify/v1/albums/2X5fAv') return json({ ...A1, tracks: { items: [track('3TRK1', 'Time (You and I)', 1), track('3TRK2', 'Pelota', 2)], next: null } });
+  if (p === '/spotify/v1/playlists/PL1') return json({ id: 'PL1', name: 'Sunday Sofa', images: img, owner: { display_name: 'Russell' } });
+  if (p === '/spotify/v1/playlists/PL1/items') return json({ items: [{ item: track('3TRK2', 'Pelota', 2, A1) }, { item: { id: 'EP1', type: 'episode', name: 'A podcast' } }, { track: track('3TRK3', 'Maria También', 3, A2) }], next: null });
+  res.writeHead(404); return res.end('{}');
+}
+
 // ---- pretend Apple search API, Wikipedia and Last.fm on 127.0.0.31:8080 ----
 function itunesServer() {
   return http.createServer(async (req, res) => {
@@ -357,6 +392,7 @@ function itunesServer() {
     let body = '';
     for await (const c of req) body += c;
     if (url.pathname === '/2.0/') return lastfm(req, res, url, body, json);
+    if (url.pathname.startsWith('/spaccounts/') || url.pathname.startsWith('/spotify/')) return spotifyApi(req, res, url, body, json);
     if (url.pathname.startsWith('/v1/me/')) return appleLibraryMock(req, res, url, json);
     if (url.pathname.startsWith('/api/rest_v1/page/summary/')) {
       const t = decodeURIComponent(url.pathname.split('/').pop()).replace(/_/g, ' ');
