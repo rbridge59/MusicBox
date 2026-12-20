@@ -101,6 +101,7 @@ Everything in Settings can also be set in `docker-compose.yml`. Values saved in 
 | `CAST_HOSTS` | | Google Cast device IPs, if mDNS discovery doesn't find them. |
 | `CAST_DISCOVERY` | `true` | Set to `false` to turn off Google Cast discovery. |
 | `PUBLIC_URL` | | The https address MusicBox is reachable at from the internet (for Alexa). |
+| `ALEXA_PORT` | | Serve the Alexa skill only on this separate port (and not on the main one), e.g. `8081`. |
 | `ALEXA_SKILL_ID` | | Your Alexa skill's ID (`amzn1.ask.skill.…`). |
 | `APPLE_TEAM_ID` | | Apple Developer Team ID, for your own Apple Music library (or set it in Settings). |
 | `APPLE_KEY_ID` | | MusicKit key ID. |
@@ -149,9 +150,14 @@ It plays your **Jellyfin** library; Apple Music stays on Sonos.
 
 It needs MusicBox reachable over https (for example a Cloudflare Tunnel), because Amazon's servers call it.
 
-1. **Let Amazon through the login.** In Cloudflare Zero Trust › Access, add an application for
-   `music.example.com/alexa` with a **Bypass** policy for Everyone. Everything else stays behind your login.
-   MusicBox checks Amazon's signature on every `/alexa` request and only serves songs through signed links that expire.
+1. **Let Amazon through the login, and only to the Alexa port.** With `ALEXA_PORT: "8081"` (the default in
+   docker-compose.yml), the skill is served on its own port that has nothing else on it.
+   - In the Cloudflare Tunnel, add a public hostname rule *above* the main one: same hostname, path `^/alexa(/stream/.*)?$`,
+     service `http://localhost:8081`.
+   - In Cloudflare Zero Trust › Access, add an application for `music.example.com/alexa` with a **Bypass** policy for Everyone.
+     Everything else stays behind your login.
+   MusicBox checks Amazon's signature on every `/alexa` request, only serves songs through signed links that expire,
+   and refuses any path with `..`, encoded slashes or backslashes.
 2. **Create the skill** at developer.amazon.com › Alexa › Create skill: name *MusicBox*, *Custom* model,
    *Provision your own* backend, *Start from scratch*.
 3. **Interfaces:** turn on **Audio Player**.

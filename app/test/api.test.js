@@ -4,6 +4,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -448,4 +449,19 @@ test('Alexa request checks: certificate URL must be Amazon\'s and requests must 
     'https://s3.amazonaws.com/echo.api/../invalid.pem']) {
     await assert.rejects(a.verify({ signaturecertchainurl: u, 'signature-256': 'abc' }, Buffer.from('{}'), body), /not Amazon/, u);
   }
+});
+
+test('hostile paths: malformed escapes and dot segments are refused and the server keeps running', async () => {
+  const raw = (path) => new Promise((resolve) => {
+    const r = http.request({ host: '127.0.0.1', port: PORT, path, method: 'GET' }, (res) => { res.resume(); resolve(res.statusCode); });
+    r.on('error', () => resolve(0));
+    r.end();
+  });
+  assert.equal(await raw('/alexa/stream/%ZZ'), 400);
+  assert.equal(await raw('/%ZZ'), 400);
+  for (const p of ['/alexa/../api/alexa', '/alexa/%2e%2e/api/alexa', '/alexa/%252e%252e/api/alexa', '/alexa/..%5capi/alexa', '/alexa/..\\api/alexa', '/alexa%2f..%2fapi/alexa', '/alexa/./stream/x']) {
+    assert.equal(await raw(p), 400, p);
+  }
+  assert.equal(await raw('/alexa/stream/abc?e=1&s=x'), 403);
+  assert.equal((await fetch(base + '/healthz')).status, 200);
 });

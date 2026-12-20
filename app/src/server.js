@@ -600,17 +600,25 @@ async function alexaRequest(req, res) {
   }
 }
 async function alexaStream(req, res, url) {
-  const id = decodeURIComponent(url.pathname.split('/').pop());
+  const id = url.pathname.split('/').pop();
+  if (!/^[A-Za-z0-9-]{1,64}$/.test(id)) return send(res, 400, { error: 'Bad link' });
   if (!alexa.checkStream(id, url.searchParams.get('e'), url.searchParams.get('s'))) return send(res, 403, { error: 'Link expired' });
+  // Time out only while waiting for Jellyfin to answer; a song can take as long as it takes to stream.
+  const ctrl = new AbortController();
+  const connectTimer = setTimeout(() => ctrl.abort(), 30000);
+  res.on('close', () => ctrl.abort());
   try {
     const headers = { ...alexa.jellyfinHeaders(), ...(req.headers.range ? { Range: req.headers.range } : {}) };
-    const up = await fetch(alexa.jellyfinUrl(id), { method: req.method, headers, signal: AbortSignal.timeout(30000) });
+    const up = await fetch(alexa.jellyfinUrl(id), { method: req.method, headers, signal: ctrl.signal });
+    clearTimeout(connectTimer);
     const out = { 'Content-Type': up.headers.get('content-type') || 'audio/mpeg', 'Cache-Control': 'no-store' };
     for (const h of ['content-length', 'content-range', 'accept-ranges']) if (up.headers.get(h)) out[h] = up.headers.get(h);
     res.writeHead(up.status, out);
     if (req.method === 'HEAD' || !up.body) return res.end();
     Readable.fromWeb(up.body).on('error', () => res.destroy()).pipe(res);
   } catch (e) {
+    clearTimeout(connectTimer);
+    if (res.destroyed) return;
     log.warn(`alexa stream: ${e.message}`);
     if (!res.headersSent) send(res, 502, { error: 'Jellyfin unreachable' });
     else res.destroy();
@@ -618,7 +626,35 @@ async function alexaStream(req, res, url) {
 }
 route('GET', '/api/alexa', async () => alexa.status());
 
-const server = http.createServer(async (req, res) => {
+// Paths with dot segments, backslashes or encoded slashes are refused outright, so
+// "/alexa/../api/…" can never slip past a proxy rule that only lets /alexa through.
+function suspiciousPath(rawUrl) {
+  const raw = String(rawUrl || '').split('?')[0];
+  if (!raw.startsWith('/') || raw.includes('\\')) return true;
+  let decoded = raw;
+  for (let i = 0; i < 3; i++) {
+    let next;
+    try { next = decodeURIComponent(decoded); } catch { return true; }
+    if (next === decoded) break;
+    decoded = next;
+  }
+  if (decoded.includes('\\') || /%2f/i.test(raw)) return true;
+  return decoded.split('/').some((seg) => seg === '.' || seg === '..');
+}
+
+// Only the two Alexa routes, for the separate public port.
+async function handleAlexaOnly(req, res) {
+  if (suspiciousPath(req.url)) return send(res, 400, { error: 'Bad path' });
+  const url = new URL(req.url, 'http://localhost');
+  if (url.pathname === '/alexa' && req.method === 'POST') return alexaRequest(req, res);
+  if (url.pathname.startsWith('/alexa/stream/') && (req.method === 'GET' || req.method === 'HEAD')) return alexaStream(req, res, url);
+  return send(res, 404, { error: 'Not found' });
+}
+
+const ALEXA_PORT = Number(process.env.ALEXA_PORT || 0);
+
+async function handle(req, res) {
+  if (suspiciousPath(req.url)) return send(res, 400, { error: 'Bad path' });
   const url = new URL(req.url, 'http://localhost');
   const { pathname } = url;
   if (pathname === '/api/events') {
@@ -630,9 +666,11 @@ const server = http.createServer(async (req, res) => {
   }
   if (pathname === '/api/art') return artProxy(req, res, url.searchParams);
   if (pathname === '/healthz') return send(res, 200, { ok: true, speakers: sonos.players.size });
-  if (pathname === '/alexa' && req.method === 'POST') return alexaRequest(req, res);
-  if (pathname.startsWith('/alexa/stream/') && (req.method === 'GET' || req.method === 'HEAD')) return alexaStream(req, res, url);
-  if (pathname.startsWith('/alexa')) return send(res, 404, { error: 'Not found' });
+  if (pathname.startsWith('/alexa')) {
+    // With ALEXA_PORT set, Alexa is only served on its own port.
+    if (ALEXA_PORT) return send(res, 404, { error: 'Not found' });
+    return handleAlexaOnly(req, res);
+  }
   if (!pathname.startsWith('/api/')) return serveStatic(req, res, pathname);
   const r = routes.find((x) => x.method === req.method && x.re.test(pathname));
   if (!r) return send(res, 404, { error: 'Not found' });
@@ -651,7 +689,21 @@ const server = http.createServer(async (req, res) => {
     log.warn(`${req.method} ${pathname}: ${e.message}`);
     send(res, e.status && e.status < 600 && e.status >= 400 ? e.status : 500, { error: e.message });
   }
-});
+}
+
+// Nothing a request does can take the server down.
+const safely = (fn) => (req, res) => {
+  Promise.resolve().then(() => fn(req, res)).catch((e) => {
+    log.warn(`${req.method} ${String(req.url).slice(0, 200)}: ${e.message}`);
+    if (!res.headersSent) send(res, 400, { error: 'Bad request' });
+    else res.destroy();
+  });
+};
+const server = http.createServer(safely(handle));
+process.on('unhandledRejection', (e) => log.warn(`unhandled: ${e?.message || e}`));
+if (ALEXA_PORT) {
+  http.createServer(safely(handleAlexaOnly)).listen(ALEXA_PORT, () => log.info?.(`Alexa endpoint on port ${ALEXA_PORT}`));
+}
 
 server.listen(PORT, () => {
   log.info(`MusicBox listening on http://0.0.0.0:${PORT}`);
