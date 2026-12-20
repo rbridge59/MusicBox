@@ -182,6 +182,16 @@ export class Jellyfin {
     return { url: `${this.base}/Audio/${it.Id}/stream.mp3?audioCodec=mp3&audioBitRate=320000&maxAudioSampleRate=48000&api_key=${this.key}`, mime: 'audio/mpeg' };
   }
 
+  // For Google Cast devices, which fetch the stream themselves.
+  castItem(it) {
+    const { url, mime } = this.streamFor(it);
+    return {
+      url, mime, title: it.Name, artist: (it.Artists || []).join(', ') || it.AlbumArtist || '', album: it.Album || '',
+      art: this.image(it.ImageTags?.Primary ? it.Id : it.AlbumId, it.ImageTags?.Primary || it.AlbumPrimaryImageTag) || '',
+      duration: Math.round((it.RunTimeTicks || 0) / 1e7),
+    };
+  }
+
   sonosItem(it) {
     const { url, mime } = this.streamFor(it);
     const artUrl = this.image(it.ImageTags?.Primary ? it.Id : it.AlbumId, it.ImageTags?.Primary || it.AlbumPrimaryImageTag);

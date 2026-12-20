@@ -417,6 +417,39 @@ export class SonosSystem extends EventEmitter {
     return { ok: true };
   }
 
+  // ---- Tone: bass, treble, loudness; night mode and speech enhancement on home-theatre speakers ----
+  async getTone(uuid) {
+    const host = this.host(uuid);
+    const p = this.players.get(uuid);
+    const rc = (action, extra = {}) => soap(host, 'RenderingControl', action, { InstanceID: 0, ...extra }, 4000);
+    const [bass, treble, loud] = await Promise.all([rc('GetBass'), rc('GetTreble'), rc('GetLoudness', { Channel: 'Master' })]);
+    const tone = {
+      uuid, name: p.name, bass: Number(bass.CurrentBass) || 0, treble: Number(treble.CurrentTreble) || 0,
+      loudness: loud.CurrentLoudness === '1', tv: !!p.tv,
+    };
+    if (p.tv) {
+      const [night, speech] = await Promise.all([
+        rc('GetEQ', { EQType: 'NightMode' }).catch(() => null),
+        rc('GetEQ', { EQType: 'DialogLevel' }).catch(() => null),
+      ]);
+      if (night) tone.nightMode = night.CurrentValue === '1';
+      if (speech) tone.speech = speech.CurrentValue === '1';
+    }
+    return tone;
+  }
+
+  async setTone(uuid, t = {}) {
+    const host = this.host(uuid);
+    const rc = (action, args) => soap(host, 'RenderingControl', action, { InstanceID: 0, ...args });
+    const clamp = (v) => Math.max(-10, Math.min(10, Math.round(Number(v) || 0)));
+    if ('bass' in t) await rc('SetBass', { DesiredBass: clamp(t.bass) });
+    if ('treble' in t) await rc('SetTreble', { DesiredTreble: clamp(t.treble) });
+    if ('loudness' in t) await rc('SetLoudness', { Channel: 'Master', DesiredLoudness: t.loudness ? 1 : 0 });
+    if ('nightMode' in t) await rc('SetEQ', { EQType: 'NightMode', DesiredValue: t.nightMode ? 1 : 0 });
+    if ('speech' in t) await rc('SetEQ', { EQType: 'DialogLevel', DesiredValue: t.speech ? 1 : 0 });
+    return this.getTone(uuid);
+  }
+
   async setVolume(uuid, volume) {
     const v = Math.max(0, Math.min(100, Math.round(volume)));
     await soap(this.host(uuid), 'RenderingControl', 'SetVolume', { InstanceID: 0, Channel: 'Master', DesiredVolume: v });
