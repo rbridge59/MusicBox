@@ -60,7 +60,7 @@ export function decodeMessage(buf) {
     if (no === 2) out.source = val.toString('utf8');
     else if (no === 3) out.destination = val.toString('utf8');
     else if (no === 4) out.namespace = val.toString('utf8');
-    else if (no === 6) { try { out.data = JSON.parse(val.toString('utf8')); } catch { out.data = {}; } }
+    else if (no === 6) { try { out.data = JSON.parse(val.toString('utf8')) || {}; } catch { out.data = {}; } }
   }
   return out;
 }
@@ -190,7 +190,7 @@ class CastDevice extends EventEmitter {
           if (buf.length < 4 + len) break;
           const msg = decodeMessage(buf.subarray(4, 4 + len));
           buf = buf.subarray(4 + len);
-          this.onMessage(msg);
+          try { this.onMessage({ ...msg, data: msg.data && typeof msg.data === 'object' ? msg.data : {} }); } catch (e) { this.log.warn?.(`cast ${this.name}: ${e.message}`); }
         }
       });
       const drop = () => {
