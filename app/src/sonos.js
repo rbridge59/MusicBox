@@ -154,6 +154,9 @@ export class SonosSystem extends EventEmitter {
     this.knownHosts = new Set(seeds);
     this.appleAccount = null; // {sn, token}
     this.spotifyAccount = null; // {sn, token}
+    this.nextPoll = new Map(); // group id -> time of its next check
+    this.pollFailures = new Map();
+    this.mediaCache = new Map(); // group id -> {at, uri, mi, ts}
     this.error = '';
   }
 
@@ -261,16 +264,33 @@ export class SonosSystem extends EventEmitter {
     return p.host;
   }
 
+  // S1 speakers share a wireless mesh (SonosNet) with the music itself, so
+  // checking is kept light: a playing room every 2 ticks (3 s by default), an
+  // idle room every 10 ticks (15 s), volumes every 10 ticks, and a room that
+  // doesn't answer is left alone for longer each time (up to a minute).
+  // Anything done from MusicBox refreshes that room straight away.
   async tick() {
     if (this.busy) return;
     this.busy = true;
     try {
-      if (Date.now() - this.lastTopology > 15000) await this.refreshTopology(this.groups.length === 0);
-      await Promise.all(this.groups.map((g) => this.pollGroup(g).catch((e) => {
+      const now = Date.now();
+      if (now - this.lastTopology > 30000) await this.refreshTopology(this.groups.length === 0);
+      const due = this.groups.filter((g) => (this.nextPoll.get(g.id) || 0) <= now);
+      await Promise.all(due.map((g) => this.pollGroup(g).then(() => {
+        this.pollFailures.delete(g.id);
+        const playing = ['PLAYING', 'TRANSITIONING'].includes(this.status.get(g.id)?.state);
+        this.nextPoll.set(g.id, Date.now() + this.pollMs * (playing ? 2 : 10) - 50);
+      }).catch((e) => {
+        const n = (this.pollFailures.get(g.id) || 0) + 1;
+        this.pollFailures.set(g.id, n);
+        this.nextPoll.set(g.id, Date.now() + Math.min(60000, this.pollMs * 2 ** Math.min(n, 6)));
         this.log.debug?.(`poll ${g.id}: ${e.message}`);
       })));
-      await Promise.all([...this.players.values()].filter((p) => p.online).map((p) => this.pollVolume(p).catch(() => {})));
-      this.emit('change');
+      if (now - (this.lastVolumes || 0) >= this.pollMs * 10 - 50) {
+        this.lastVolumes = now;
+        await Promise.all([...this.players.values()].filter((p) => p.online).map((p) => this.pollVolume(p).catch(() => {})));
+      }
+      if (due.length) this.emit('change');
     } finally {
       this.busy = false;
     }
@@ -286,12 +306,22 @@ export class SonosSystem extends EventEmitter {
 
   async pollGroup(g) {
     const host = this.host(g.coordinator);
-    const [ti, pi, mi, ts] = await Promise.all([
-      soap(host, 'AVTransport', 'GetTransportInfo', { InstanceID: 0 }, 3000),
-      soap(host, 'AVTransport', 'GetPositionInfo', { InstanceID: 0 }, 3000),
-      soap(host, 'AVTransport', 'GetMediaInfo', { InstanceID: 0 }, 3000),
-      soap(host, 'AVTransport', 'GetTransportSettings', { InstanceID: 0 }, 3000),
+    const [ti, pi] = await Promise.all([
+      soap(host, 'AVTransport', 'GetTransportInfo', { InstanceID: 0 }, 4000),
+      soap(host, 'AVTransport', 'GetPositionInfo', { InstanceID: 0 }, 4000),
     ]);
+    // What's loaded and the play mode change rarely: ask again only when the
+    // track changes, after something was done from MusicBox, or every 30 s.
+    let mc = this.mediaCache.get(g.id);
+    if (!mc || mc.trackUri !== pi.TrackURI || mc.track !== pi.Track || Date.now() - mc.at > 30000 || mc.stale) {
+      const [mi0, ts0] = await Promise.all([
+        soap(host, 'AVTransport', 'GetMediaInfo', { InstanceID: 0 }, 4000),
+        soap(host, 'AVTransport', 'GetTransportSettings', { InstanceID: 0 }, 4000),
+      ]);
+      mc = { at: Date.now(), trackUri: pi.TrackURI, track: pi.Track, mi: mi0, ts: ts0 };
+      this.mediaCache.set(g.id, mc);
+    }
+    const { mi, ts } = mc;
     const track = parseDidl(pi.TrackMetaData)[0] || {};
     const media = parseDidl(mi.CurrentURIMetaData)[0] || {};
     const uri = mi.CurrentURI || '';
@@ -363,6 +393,10 @@ export class SonosSystem extends EventEmitter {
 
   async afterAction(groupId) {
     // Refresh quickly so every screen shows the change straight away.
+    const mc = this.mediaCache.get(groupId);
+    if (mc) mc.stale = true;
+    this.nextPoll.set(groupId, Date.now() + 1500); // and keep it fresh for a moment after
+    this.pollFailures.delete(groupId);
     setTimeout(() => {
       const g = this.groups.find((x) => x.id === groupId);
       if (g) this.pollGroup(g).then(() => this.emit('change')).catch(() => {});
