@@ -1,3 +1,4 @@
+import net from 'node:net';
 // A pretend Sonos household (plus Jellyfin and Apple search) for local tests
 // and screenshots. Each speaker listens on its own loopback IP, port 1400,
 // like the real thing: 127.0.0.11, 127.0.0.12, ...
@@ -88,6 +89,14 @@ function handle(s, action, a) {
   switch (action) {
     case 'GetZoneGroupState': return { ZoneGroupState: topology() };
     case 'GetVolume': return { CurrentVolume: s.volume };
+    case 'GetBass': return { CurrentBass: s.bass ?? 0 };
+    case 'SetBass': s.bass = Number(a.DesiredBass); return {};
+    case 'GetTreble': return { CurrentTreble: s.treble ?? 0 };
+    case 'SetTreble': s.treble = Number(a.DesiredTreble); return {};
+    case 'GetLoudness': return { CurrentLoudness: s.loudness === false ? 0 : 1 };
+    case 'SetLoudness': s.loudness = a.DesiredLoudness === '1'; return {};
+    case 'GetEQ': if (s.model !== 'Playbar') throw Object.assign(new Error(action), { code: 402 }); return { CurrentValue: s.eq?.[a.EQType] ? 1 : 0 };
+    case 'SetEQ': if (s.model !== 'Playbar') throw Object.assign(new Error(action), { code: 402 }); s.eq = { ...(s.eq || {}), [a.EQType]: a.DesiredValue === '1' }; return {};
     case 'SetVolume': s.volume = Number(a.DesiredVolume); return {};
     case 'GetMute': return { CurrentMute: s.mute ? 1 : 0 };
     case 'SetMute': s.mute = a.DesiredMute === '1'; return {};
@@ -385,4 +394,48 @@ export async function startMock() {
 
 if (process.argv[1] && process.argv[1].endsWith('mock-sonos.js')) {
   startMock().then(() => console.log(`Mock Sonos speakers on ${speakers.map((s) => s.ip).join(', ')}; Jellyfin on 127.0.0.30:8096 (key test-key)`));
+}
+
+// ---- pretend Google Cast speaker on 127.0.0.40 (plain TCP instead of TLS for the test) ----
+import { encodeMessage, decodeMessage } from '../src/cast.js';
+export const castMock = { loaded: null, volume: 0.3, app: null, state: 'IDLE', index: 0, commands: [] };
+export async function startCastMock() {
+  const srv = net.createServer((sock) => {
+    let buf = Buffer.alloc(0);
+    const send = (namespace, data, source = 'receiver-0') => sock.write(encodeMessage({ source, destination: 'sender-0', namespace, data }));
+    const recvStatus = (requestId) => send('urn:x-cast:com.google.cast.receiver', { type: 'RECEIVER_STATUS', requestId, status: {
+      volume: { level: castMock.volume, muted: false }, applications: castMock.app ? [{ appId: castMock.app, transportId: 'web-1', sessionId: 's1' }] : [] } });
+    const mediaStatus = (requestId) => {
+      const item = castMock.loaded?.[castMock.index];
+      send('urn:x-cast:com.google.cast.media', { type: 'MEDIA_STATUS', requestId, status: item ? [{ mediaSessionId: 7, playerState: castMock.state, currentTime: 12, media: item.media }] : [] }, 'web-1');
+    };
+    sock.on('error', () => {});
+    sock.on('data', (d) => {
+      buf = Buffer.concat([buf, d]);
+      while (buf.length >= 4) {
+        const len = buf.readUInt32BE(0);
+        if (buf.length < 4 + len) break;
+        const m = decodeMessage(buf.subarray(4, 4 + len));
+        buf = buf.subarray(4 + len);
+        const { type, requestId } = m.data || {};
+        if (m.namespace.endsWith('.receiver')) {
+          if (type === 'LAUNCH') castMock.app = m.data.appId;
+          if (type === 'SET_VOLUME' && m.data.volume.level !== undefined) castMock.volume = m.data.volume.level;
+          recvStatus(requestId);
+        }
+        if (m.namespace.endsWith('.media')) {
+          castMock.commands.push(type);
+          if (type === 'QUEUE_LOAD') { castMock.loaded = m.data.items; castMock.index = m.data.startIndex; castMock.state = 'PLAYING'; }
+          if (type === 'PAUSE') castMock.state = 'PAUSED';
+          if (type === 'PLAY') castMock.state = 'PLAYING';
+          if (type === 'QUEUE_UPDATE') castMock.index += m.data.jump;
+          mediaStatus(requestId);
+        }
+      }
+    });
+  });
+  const info = http.createServer((req, res) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ name: 'Kitchen Nest Hub' })); });
+  await new Promise((r) => srv.listen(8009, '127.0.0.40', r));
+  await new Promise((r) => info.listen(8008, '127.0.0.40', r));
+  return () => { srv.close(); info.close(); };
 }

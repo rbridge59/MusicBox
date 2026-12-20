@@ -333,3 +333,11 @@ input[type=range]::-moz-range-thumb { width: 20px; height: 20px; border-radius: 
 .np-extra { flex-wrap: wrap; justify-content: center; }
 
 .settings textarea { font-family: ui-monospace, monospace; font-size: 13px; resize: vertical; }
+
+.settings label.tone-row { display: grid; flex-direction: row; grid-template-columns: 64px 1fr 36px; align-items: center; gap: 10px; }
+.settings label.tone-row .vol-n { text-align: right; }
+
+.group.cast-dev { display: block; padding: 0; }
+.group.cast-dev .g-main { display: flex; align-items: center; gap: 12px; width: 100%; background: none; border: 0; color: inherit; text-align: left; padding: 10px 12px 4px; }
+.group.cast-dev .room-vol { padding: 0 12px 10px; }
+.settings label.tone-row input { width: 100%; }

@@ -98,6 +98,8 @@ Everything in Settings can also be set in `docker-compose.yml`. Values saved in 
 | `JELLYFIN_QUALITY` | `auto` | `auto` streams the original file when the speakers can play it (MP3, AAC, FLAC up to 16-bit/48 kHz) and converts hi-res files to CD-quality FLAC. `flac` always lossless, `mp3` always MP3 320k. |
 | `APPLE_MUSIC_COUNTRY` | `GB` | Apple Music store for search. |
 | `APPLE_MUSIC_SN` | (detected) | Sonos's Apple Music account number, if it can't be detected. |
+| `CAST_HOSTS` | | Google Cast device IPs, if mDNS discovery doesn't find them. |
+| `CAST_DISCOVERY` | `true` | Set to `false` to turn off Google Cast discovery. |
 | `APPLE_TEAM_ID` | | Apple Developer Team ID, for your own Apple Music library (or set it in Settings). |
 | `APPLE_KEY_ID` | | MusicKit key ID. |
 | `APPLE_KEY_FILE` | | Path to the MusicKit `.p8` key inside the container (mount it read-only), instead of pasting it in Settings. |
@@ -130,3 +132,8 @@ With a paid Apple Developer membership, MusicBox can show your own Apple Music p
 4. Tap **Sign in with Apple Music** and log in on Apple's page.
 
 Your playlists and albums then appear in the Apple Music tab. Sonos still plays through the Apple Music account linked in the Sonos app, so library songs are played by their catalogue ID; songs you uploaded yourself that aren't in Apple's catalogue are skipped. Apple's sign-in may need the https address rather than a plain http LAN address.
+
+## Sound settings and Google speakers
+
+- **Sound:** in Rooms, the sliders button on each room sets bass, treble and loudness (and night sound and speech enhancement on a Playbar). "Use bass and treble in every room" copies them to all rooms.
+- **Google speakers and displays** (Nest Audio, Nest Hub, Chromecast) are found automatically and listed in Rooms. Select one, then play an album, artist or playlist from Jellyfin. They play on their own (not in sync with Sonos rooms). Apple Music, Sonos favourites and Sonos playlists only play on Sonos.

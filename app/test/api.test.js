@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
-import { startMock, speakers, calls, lastfmMock, appleLibMock } from './mock-sonos.js';
+import { startMock, speakers, calls, lastfmMock, appleLibMock, startCastMock, castMock } from './mock-sonos.js';
 import crypto from 'node:crypto';
 import { LastFm } from '../src/lastfm.js';
 import { parseDidl, hmsToSeconds } from '../src/xml.js';
@@ -19,6 +19,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = 18090;
 const base = `http://127.0.0.1:${PORT}`;
 let stopMock;
+let stopCast;
 let server;
 
 const get = async (p) => (await fetch(base + p)).json();
@@ -34,6 +35,7 @@ const KITCHEN = speakers[4].uuid;
 
 before(async () => {
   stopMock = await startMock();
+  stopCast = await startCastMock();
   const data = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-'));
   server = spawn(process.execPath, ['src/server.js'], {
     cwd: root,
@@ -41,7 +43,7 @@ before(async () => {
       ...process.env, PORT: String(PORT), DATA_DIR: data, SONOS_HOSTS: speakers[2].ip, POLL_MS: '500',
       JELLYFIN_URL: 'http://127.0.0.30:8096', JELLYFIN_API_KEY: 'test-key',
       APPLE_SEARCH_BASE: 'http://127.0.0.31:8080', APPLE_CHART_BASE: 'http://127.0.0.31:8080',
-      WIKI_BASE: 'http://127.0.0.31:8080', APPLE_MUSIC_API_BASE: 'http://127.0.0.31:8080', LASTFM_API_BASE: 'http://127.0.0.31:8080/2.0/',
+      WIKI_BASE: 'http://127.0.0.31:8080', APPLE_MUSIC_API_BASE: 'http://127.0.0.31:8080', CAST_HOSTS: '127.0.0.40', CAST_TLS: 'false', LASTFM_API_BASE: 'http://127.0.0.31:8080/2.0/',
     },
     stdio: 'ignore',
   });
@@ -51,7 +53,7 @@ before(async () => {
   }
 });
 
-after(() => { server?.kill(); stopMock?.(); });
+after(() => { server?.kill(); stopMock?.(); stopCast?.(); });
 
 test('finds all eight rooms from one speaker IP and groups them', async () => {
   const s = await get('/api/state');
@@ -353,4 +355,46 @@ test('Apple Music library: MusicKit key + sign-in shows your playlists and plays
   await assert.rejects(get('/api/applelib/playlist/p.AAA').then((r) => { if (r.error) throw new Error(r.error); }), /Sign in again/);
   await post('/api/applelib/signout', {});
   assert.equal((await get('/api/applelib/status')).signedIn, false);
+});
+
+test('sound settings: bass, treble, loudness per room, night mode and speech on the Playbar, all rooms at once', async () => {
+  const tv = speakers.find((x) => x.model === 'Playbar');
+  let t = await get(`/api/tone?uuid=${BEDROOM}`);
+  assert.deepEqual([t.bass, t.treble, t.loudness, 'nightMode' in t], [0, 0, true, false]);
+  t = await post('/api/tone', { uuid: BEDROOM, bass: 4, treble: -12, loudness: false });
+  assert.deepEqual([t.bass, t.treble, t.loudness], [4, -10, false]);
+  t = await post('/api/tone', { uuid: tv.uuid, nightMode: true, speech: true });
+  assert.equal(t.nightMode, true);
+  assert.equal(t.speech, true);
+  const r = await post('/api/tone', { all: true, bass: 2, treble: 1, loudness: true });
+  assert.equal(r.rooms, 8);
+  assert.equal((await get(`/api/tone?uuid=${KITCHEN}`)).bass, 2);
+});
+
+test('Google Cast: finds the device, plays Jellyfin albums on it, pause, skip, volume; Apple Music refused', async () => {
+  let devs = [];
+  for (let i = 0; i < 40 && !devs.length; i++) { devs = (await get('/api/cast')).devices; if (!devs.length) await sleep(250); }
+  assert.equal(devs[0].name, 'Kitchen Nest Hub');
+  const id = devs[0].id;
+  assert.equal(devs[0].volume, 30);
+  const albums = await get('/api/jellyfin/albums');
+  await post('/api/jellyfin/play', { group: id, type: 'album', id: albums.items[0].id, start: 1 });
+  assert.equal(castMock.app, 'CC1AD845');
+  assert.ok(castMock.loaded.length > 1);
+  assert.equal(castMock.index, 1);
+  assert.match(castMock.loaded[0].media.contentId, /^http:\/\/127\.0\.0\.30:8096\/Audio\//);
+  await sleep(200);
+  let st = await get('/api/state');
+  let g = st.cast.find((c) => c.id === id);
+  assert.equal(g.now.state, 'PLAYING');
+  assert.equal(g.now.title, castMock.loaded[1].media.metadata.title);
+  await post('/api/transport', { group: id, action: 'toggle' });
+  assert.equal(castMock.state, 'PAUSED');
+  await post('/api/transport', { group: id, action: 'next' });
+  assert.equal(castMock.index, 2);
+  await post('/api/volume', { group: id, volume: 55 });
+  assert.equal(castMock.volume, 0.55);
+  await assert.rejects(post('/api/apple/play', { group: id, type: 'song', id: '1', title: 'x' }), /Jellyfin music only/);
+  const q = await get(`/api/queue?group=${encodeURIComponent(id)}`);
+  assert.equal(q.total, castMock.loaded.length);
 });
