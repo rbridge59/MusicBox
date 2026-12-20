@@ -371,7 +371,8 @@ function spotifyApi(req, res, url, body, json) {
   const track = (id, name, n, a) => ({ id, type: 'track', name, track_number: n, duration_ms: 200000, artists: [{ name: 'Khruangbin' }], album: a, explicit: false });
   const A1 = album('2X5fAv', 'Mordechai', '2020-06-26');
   const A2 = album('7fvYk1', 'Con Todo El Mundo', '2018-01-26');
-  if (p === '/spotify/v1/me') return json({ id: 'russ', display_name: 'Russell' });
+  if (p === '/spotify/v1/me') return json({ id: 'russ', display_name: 'Russell', product: 'premium' });
+  if (p === '/spotify/v1/search' && url.searchParams.get('q') === 'forbidden') { res.writeHead(403, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: { status: 403, message: 'Active premium subscription required for the owner of the app.' } })); }
   if (p === '/spotify/v1/me/playlists') {
     if (!url.searchParams.get('offset')) return json({ items: [{ id: 'PL1', name: 'Sunday Sofa', images: img, owner: { display_name: 'Russell' } }], next: `${base}/v1/me/playlists?offset=1&limit=50` });
     return json({ items: [{ id: 'PL2', name: 'Road Trip', images: [], owner: { display_name: 'Russell' } }], next: null });

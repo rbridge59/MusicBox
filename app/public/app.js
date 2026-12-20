@@ -1361,7 +1361,7 @@ async function openSettings() {
     </div>
     <p class="small muted">The key stays on your MusicBox server. Sonos still plays through the Apple Music account linked in the Sonos app; songs you uploaded yourself that aren't in Apple's catalogue are skipped. MusicBox has no login of its own, so anyone on your home network can browse and play your library.</p>
     <h4>Spotify</h4>
-    <div class="small">${s.spotify?.signedIn ? `Signed in${s.spotify.user ? ` as <b>${esc(s.spotify.user)}</b>` : ''}. Your playlists and albums are in the Spotify tab.` : s.spotify?.configured ? 'Client ID saved. Now sign in with Spotify.' : 'Create a free app at developer.spotify.com, then paste its Client ID here.'}</div>
+    <div class="small">${s.spotify?.signedIn ? `Signed in${s.spotify.user ? ` as <b>${esc(s.spotify.user)}</b>` : ''}${s.spotify.product && s.spotify.product !== 'premium' ? ` (Spotify ${esc(s.spotify.product)}: Spotify needs Premium for this)` : ''}. Your playlists and albums are in the Spotify tab.` : s.spotify?.configured ? 'Client ID saved. Now sign in with Spotify.' : 'Create a free app at developer.spotify.com, then paste its Client ID here.'}</div>
     <label>Spotify Client ID<input name="spotifyClientId" placeholder="32 characters, from your app's Settings" value="${esc(s.spotifyClientId)}"></label>
     <p class="small muted">In your Spotify app, add this Redirect URI: <b>${esc(`${(s.publicUrl || location.origin).replace(/\/+$/, '')}/api/spotify/callback`)}</b></p>
     <div class="row-btns">

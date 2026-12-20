@@ -500,6 +500,10 @@ test('Spotify: PKCE sign-in, your playlists and albums, search, and play through
   const st = await get('/api/spotify/status');
   assert.equal(st.signedIn, true);
   assert.equal(st.user, 'Russell');
+  assert.equal(st.product, 'premium');
+  const refused = await fetch(`${base}/api/spotify/search?q=forbidden`);
+  assert.equal(refused.status, 424);
+  assert.match((await refused.json()).error, /Active premium subscription required/);
   const settings = await get('/api/settings');
   assert.ok(!JSON.stringify(settings).includes('rt-1'), 'the refresh token stays on the server');
 
