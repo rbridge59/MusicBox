@@ -1278,6 +1278,12 @@ async function openSettings() {
       ${s.appleLibrary?.signedIn ? '<button type="button" class="btn ghost" id="am-signout">Sign out of Apple Music</button>' : `<button type="button" class="btn ghost" id="am-signin" ${s.appleLibrary?.configured ? '' : 'disabled'}>Sign in with Apple Music</button>`}
     </div>
     <p class="small muted">The key stays on your MusicBox server. Sonos still plays through the Apple Music account linked in the Sonos app; songs you uploaded yourself that aren't in Apple's catalogue are skipped. MusicBox has no login of its own, so anyone on your home network can browse and play your library.</p>
+    <h4>Alexa</h4>
+    <div class="small">${s.alexa?.configured ? `Alexa skill connected. Say "Alexa, ask MusicBox to play Rumours".` : 'Play your Jellyfin music on Echo and Alexa devices by voice.'}</div>
+    <label>Public address<input name="publicUrl" placeholder="https://music.russellbridge.co.uk" value="${esc(s.publicUrl)}"></label>
+    <label>Alexa skill ID<input name="alexaSkillId" placeholder="amzn1.ask.skill.…" value="${esc(s.alexaSkillId)}"></label>
+    ${s.alexa?.endpoint ? `<p class="small muted">Skill endpoint: <b>${esc(s.alexa.endpoint)}</b> (certificate: "My development endpoint has a certificate from a trusted certificate authority").</p>` : ''}
+    <p class="small muted">Alexa only plays your Jellyfin music. Apple Music stays on Sonos.</p>
     <h4>Last.fm scrobbling</h4>
     <div id="lfm-status" class="small">${lfmStatus(s.lastfm)}</div>
     <label>API key<input name="lastfmApiKey" placeholder="From last.fm/api/account/create" value="${esc(s.lastfmApiKey)}"></label>
