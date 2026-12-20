@@ -250,7 +250,7 @@ function jellyfinServer() {
     const q = url.searchParams;
     const json = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
     if (p.startsWith('/Audio/') && /\/stream\./.test(p)) {
-      if (req.headers['x-emby-token'] !== 'test-key' && q.get('api_key') !== 'test-key') { res.writeHead(401); return res.end(); }
+      if (req.headers.authorization !== 'MediaBrowser Token="test-key"' && q.get('ApiKey') !== 'test-key') { res.writeHead(401); return res.end(); }
       res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Content-Length': 4 }); return res.end('ID3x');
     }
     if (p.startsWith('/Items/') && p.endsWith('/Images/Primary')) {
@@ -260,7 +260,7 @@ function jellyfinServer() {
       res.end(art(a.Name, colorFor(a.Name)));
       return;
     }
-    if (req.headers['x-emby-token'] !== 'test-key') { res.writeHead(401); res.end(); return; }
+    if (req.headers.authorization !== 'MediaBrowser Token="test-key"') { res.writeHead(401); res.end(); return; }
     if (p === '/System/Info') return json({ ServerName: 'mock-jellyfin', Version: '10.10.7' });
     if (p === '/Users') return json([{ Id: 'u1', Name: 'russell', Policy: { IsAdministrator: true } }]);
     if (p === '/Artists/AlbumArtists' || p === '/Artists') {

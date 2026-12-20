@@ -82,7 +82,7 @@ export class AlexaSkill {
     return a.length === b.length && crypto.timingSafeEqual(a, b);
   }
 
-  jellyfinHeaders() { return { 'X-Emby-Token': this.jellyfin.key }; }
+  jellyfinHeaders() { return { Authorization: this.jellyfin.authHeader() }; }
 
   // Jellyfin URL the proxy fetches: always MP3 320k, which every Alexa device plays.
   jellyfinUrl(itemId) {

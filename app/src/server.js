@@ -687,7 +687,11 @@ async function handle(req, res) {
     send(res, 200, out ?? { ok: true });
   } catch (e) {
     log.warn(`${req.method} ${pathname}: ${e.message}`);
-    send(res, e.status && e.status < 600 && e.status >= 400 ? e.status : 500, { error: e.message });
+    let status = e.status && e.status < 600 && e.status >= 400 ? e.status : 500;
+    // Cloudflare swaps the body of a 502/504 for its own page, which hides the
+    // real reason (a speaker or Jellyfin problem) from the app. 424 passes through.
+    if (status === 502 || status === 504) status = 424;
+    send(res, status, { error: e.message });
   }
 }
 
