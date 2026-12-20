@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 import { LastFm } from '../src/lastfm.js';
 import { parseDidl, hmsToSeconds } from '../src/xml.js';
 import { Jellyfin } from '../src/jellyfin.js';
+import { AlexaSkill } from '../src/alexa.js';
 import { AppleMusic } from '../src/apple.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -41,7 +42,7 @@ before(async () => {
       ...process.env, PORT: String(PORT), DATA_DIR: data, SONOS_HOSTS: speakers[2].ip, POLL_MS: '500',
       JELLYFIN_URL: 'http://127.0.0.30:8096', JELLYFIN_API_KEY: 'test-key',
       APPLE_SEARCH_BASE: 'http://127.0.0.31:8080', APPLE_CHART_BASE: 'http://127.0.0.31:8080',
-      WIKI_BASE: 'http://127.0.0.31:8080', APPLE_MUSIC_API_BASE: 'http://127.0.0.31:8080', LASTFM_API_BASE: 'http://127.0.0.31:8080/2.0/',
+      WIKI_BASE: 'http://127.0.0.31:8080', APPLE_MUSIC_API_BASE: 'http://127.0.0.31:8080', ALEXA_SKIP_VERIFY: 'true', ALEXA_SKILL_ID: 'amzn1.ask.skill.test', PUBLIC_URL: 'http://127.0.0.1:18090', LASTFM_API_BASE: 'http://127.0.0.31:8080/2.0/',
     },
     stdio: 'ignore',
   });
@@ -353,4 +354,54 @@ test('Apple Music library: MusicKit key + sign-in shows your playlists and plays
   await assert.rejects(get('/api/applelib/playlist/p.AAA').then((r) => { if (r.error) throw new Error(r.error); }), /Sign in again/);
   await post('/api/applelib/signout', {});
   assert.equal((await get('/api/applelib/status')).signedIn, false);
+});
+
+test('Alexa skill: play an album by voice, stream through signed links, next/pause/resume, refuses other skills', async () => {
+  const ask = async (request, device = 'echo-mirror') => {
+    const r = await fetch(base + '/alexa', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+      version: '1.0', context: { System: { application: { applicationId: 'amzn1.ask.skill.test' }, device: { deviceId: device } }, AudioPlayer: { offsetInMilliseconds: 42000 } },
+      request: { timestamp: new Date().toISOString(), ...request } }) });
+    return { status: r.status, body: await r.json() };
+  };
+  const albums = await get('/api/jellyfin/albums');
+  const name = albums.items[0].title;
+  let r = await ask({ type: 'IntentRequest', intent: { name: 'PlayAlbumIntent', slots: { album: { name: 'album', value: name.toLowerCase() } } } });
+  assert.equal(r.status, 200);
+  assert.match(r.body.response.outputSpeech.text, new RegExp(`Playing ${name}`));
+  const play = r.body.response.directives[0];
+  assert.equal(play.type, 'AudioPlayer.Play');
+  assert.equal(play.playBehavior, 'REPLACE_ALL');
+  const streamUrl = play.audioItem.stream.url;
+  assert.match(streamUrl, /^http:\/\/127\.0\.0\.1:18090\/alexa\/stream\/[^?]+\?e=\d+&s=/);
+  assert.ok(!streamUrl.includes('test-key'), 'Jellyfin key never reaches Alexa');
+  const audio = await fetch(streamUrl);
+  assert.equal(audio.status, 200);
+  assert.equal((await fetch(streamUrl.replace(/s=[^&]+/, 's=forged'))).status, 403);
+  // Nearly finished: queue the next track.
+  r = await ask({ type: 'AudioPlayer.PlaybackNearlyFinished', token: play.audioItem.stream.token });
+  assert.equal(r.body.response.directives[0].playBehavior, 'ENQUEUE');
+  assert.equal(r.body.response.directives[0].audioItem.stream.expectedPreviousToken, play.audioItem.stream.token);
+  r = await ask({ type: 'IntentRequest', intent: { name: 'AMAZON.PauseIntent' } });
+  assert.equal(r.body.response.directives[0].type, 'AudioPlayer.Stop');
+  r = await ask({ type: 'IntentRequest', intent: { name: 'AMAZON.ResumeIntent' } });
+  assert.equal(r.body.response.directives[0].audioItem.stream.offsetInMilliseconds, 42000);
+  r = await ask({ type: 'IntentRequest', intent: { name: 'AMAZON.NextIntent' } });
+  assert.match(r.body.response.directives[0].audioItem.stream.token, /^1:/);
+  r = await ask({ type: 'IntentRequest', intent: { name: 'PlayAlbumIntent', slots: { album: { value: 'zzzz no such album zzzz' } } } });
+  assert.ok(r.body.response.outputSpeech.text);
+  // Another skill's request is refused.
+  const bad = await fetch(base + '/alexa', { method: 'POST', body: JSON.stringify({ context: { System: { application: { applicationId: 'amzn1.ask.skill.other' } } }, request: { type: 'LaunchRequest', timestamp: new Date().toISOString() } }) });
+  assert.equal(bad.status, 403);
+});
+
+test('Alexa request checks: certificate URL must be Amazon\'s and requests must be signed', async () => {
+  delete process.env.ALEXA_SKIP_VERIFY;
+  const a = new AlexaSkill({ jellyfin: {}, getConfig: () => ({}), dataSecret: 'x' });
+  const body = { request: { timestamp: new Date().toISOString() } };
+  await assert.rejects(a.verify({}, Buffer.from('{}'), body), /Missing Alexa signature/);
+  for (const u of ['http://s3.amazonaws.com/echo.api/echo-api-cert.pem', 'https://notamazon.com/echo.api/echo-api-cert.pem',
+    'https://s3.amazonaws.com/EcHo.aPi/echo-api-cert.pem', 'https://s3.amazonaws.com:563/echo.api/echo-api-cert.pem',
+    'https://s3.amazonaws.com/echo.api/../invalid.pem']) {
+    await assert.rejects(a.verify({ signaturecertchainurl: u, 'signature-256': 'abc' }, Buffer.from('{}'), body), /not Amazon/, u);
+  }
 });

@@ -240,6 +240,10 @@ function jellyfinServer() {
     const p = url.pathname;
     const q = url.searchParams;
     const json = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+    if (p.startsWith('/Audio/') && /\/stream\./.test(p)) {
+      if (req.headers['x-emby-token'] !== 'test-key' && q.get('api_key') !== 'test-key') { res.writeHead(401); return res.end(); }
+      res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Content-Length': 4 }); return res.end('ID3x');
+    }
     if (p.startsWith('/Items/') && p.endsWith('/Images/Primary')) {
       const id = p.split('/')[2];
       const a = JF_ALBUMS.find((x) => x.Id === id) || { Name: id };

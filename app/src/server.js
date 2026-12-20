@@ -8,13 +8,15 @@ import { fileURLToPath } from 'node:url';
 import { SonosSystem } from './sonos.js';
 import { AppleMusic } from './apple.js';
 import { AppleLibrary } from './applelibrary.js';
+import { AlexaSkill } from './alexa.js';
+import { Readable } from 'node:stream';
+import crypto from 'node:crypto';
 import { Jellyfin } from './jellyfin.js';
 import { escapeXml } from './xml.js';
 import { LastFm } from './lastfm.js';
 import { Info } from './info.js';
 import { History } from './history.js';
 import { EndlessMix } from './endless.js';
-import crypto from 'node:crypto';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.resolve(here, '../public');
@@ -55,6 +57,8 @@ const envConfig = {
   appleCountry: process.env.APPLE_MUSIC_COUNTRY || 'GB',
   appleSn: process.env.APPLE_MUSIC_SN || '',
   appleTeamId: process.env.APPLE_TEAM_ID || '',
+  alexaSkillId: process.env.ALEXA_SKILL_ID || '',
+  publicUrl: process.env.PUBLIC_URL || '',
   appleKeyId: process.env.APPLE_KEY_ID || '',
   appleKey: (() => { try { return process.env.APPLE_KEY_FILE ? fs.readFileSync(process.env.APPLE_KEY_FILE, 'utf8') : ''; } catch { return ''; } })(),
   title: process.env.APP_TITLE || 'MusicBox',
@@ -75,7 +79,7 @@ const config = () => {
 
 function saveConfig(patch) {
   const allowed = ['sonosHosts', 'jellyfinUrl', 'jellyfinApiKey', 'jellyfinUser', 'jellyfinQuality', 'appleCountry', 'appleSn', 'title',
-    'appleTeamId', 'appleKeyId', 'appleKey', 'appleUserToken',
+    'appleTeamId', 'appleKeyId', 'appleKey', 'appleUserToken', 'alexaSkillId', 'publicUrl',
     'lastfmApiKey', 'lastfmSecret', 'lastfmSession', 'lastfmUser', 'lastfmEnabled', 'lastfmRadio'];
   const secret = ['jellyfinApiKey', 'lastfmSecret', 'lastfmApiKey', 'appleKey'];
   for (const k of allowed) {
@@ -95,6 +99,15 @@ const appleLib = new AppleLibrary(config);
 const jellyfin = new Jellyfin(config);
 const lastfm = new LastFm({ getConfig: config, saveConfig, dataDir: DATA_DIR, log });
 const info = new Info({ lastfm, getConfig: config, log });
+// A random secret kept in /data, used to sign the Alexa stream links.
+const SECRET_FILE = path.join(DATA_DIR, 'secret.key');
+let dataSecret;
+try { dataSecret = fs.readFileSync(SECRET_FILE, 'utf8').trim(); } catch {}
+if (!dataSecret) {
+  dataSecret = crypto.randomBytes(32).toString('hex');
+  try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(SECRET_FILE, dataSecret, { mode: 0o600 }); } catch {}
+}
+const alexa = new AlexaSkill({ jellyfin, getConfig: config, dataSecret, log });
 const history = new History({ dataDir: DATA_DIR, log });
 const endless = new EndlessMix({ sonos, apple, jellyfin, lastfm, history, dataDir: DATA_DIR, log });
 sonos.on('change', () => {
@@ -336,6 +349,7 @@ route('GET', '/api/settings', async () => {
     appleKey: c.appleKey ? '•••••••• key saved' : '',
     appleUserToken: undefined,
     appleLibrary: appleLib.status(),
+    alexa: alexa.status(),
     lastfmSession: undefined,
     lastfm: lastfm.status(),
     appleAccount: sonos.appleAccount,
@@ -537,6 +551,40 @@ async function artProxy(req, res, query) {
   }
 }
 
+// ---------- Alexa skill endpoint (public, verified per request) ----------
+async function alexaRequest(req, res) {
+  try {
+    const chunks = [];
+    let size = 0;
+    for await (const c of req) { size += c.length; if (size > 256 * 1024) throw Object.assign(new Error('Too large'), { status: 413 }); chunks.push(c); }
+    const raw = Buffer.concat(chunks);
+    const body = JSON.parse(raw.toString('utf8'));
+    await alexa.verify(req.headers, raw, body).catch((e) => { throw Object.assign(e, { status: 400 }); });
+    send(res, 200, await alexa.handle(body));
+  } catch (e) {
+    log.warn(`alexa: ${e.message}`);
+    send(res, e.status || 500, { error: 'Request refused' });
+  }
+}
+async function alexaStream(req, res, url) {
+  const id = decodeURIComponent(url.pathname.split('/').pop());
+  if (!alexa.checkStream(id, url.searchParams.get('e'), url.searchParams.get('s'))) return send(res, 403, { error: 'Link expired' });
+  try {
+    const headers = { ...alexa.jellyfinHeaders(), ...(req.headers.range ? { Range: req.headers.range } : {}) };
+    const up = await fetch(alexa.jellyfinUrl(id), { method: req.method, headers, signal: AbortSignal.timeout(30000) });
+    const out = { 'Content-Type': up.headers.get('content-type') || 'audio/mpeg', 'Cache-Control': 'no-store' };
+    for (const h of ['content-length', 'content-range', 'accept-ranges']) if (up.headers.get(h)) out[h] = up.headers.get(h);
+    res.writeHead(up.status, out);
+    if (req.method === 'HEAD' || !up.body) return res.end();
+    Readable.fromWeb(up.body).on('error', () => res.destroy()).pipe(res);
+  } catch (e) {
+    log.warn(`alexa stream: ${e.message}`);
+    if (!res.headersSent) send(res, 502, { error: 'Jellyfin unreachable' });
+    else res.destroy();
+  }
+}
+route('GET', '/api/alexa', async () => alexa.status());
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const { pathname } = url;
@@ -549,6 +597,9 @@ const server = http.createServer(async (req, res) => {
   }
   if (pathname === '/api/art') return artProxy(req, res, url.searchParams);
   if (pathname === '/healthz') return send(res, 200, { ok: true, speakers: sonos.players.size });
+  if (pathname === '/alexa' && req.method === 'POST') return alexaRequest(req, res);
+  if (pathname.startsWith('/alexa/stream/') && (req.method === 'GET' || req.method === 'HEAD')) return alexaStream(req, res, url);
+  if (pathname.startsWith('/alexa')) return send(res, 404, { error: 'Not found' });
   if (!pathname.startsWith('/api/')) return serveStatic(req, res, pathname);
   const r = routes.find((x) => x.method === req.method && x.re.test(pathname));
   if (!r) return send(res, 404, { error: 'Not found' });

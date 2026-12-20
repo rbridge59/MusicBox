@@ -98,6 +98,8 @@ Everything in Settings can also be set in `docker-compose.yml`. Values saved in 
 | `JELLYFIN_QUALITY` | `auto` | `auto` streams the original file when the speakers can play it (MP3, AAC, FLAC up to 16-bit/48 kHz) and converts hi-res files to CD-quality FLAC. `flac` always lossless, `mp3` always MP3 320k. |
 | `APPLE_MUSIC_COUNTRY` | `GB` | Apple Music store for search. |
 | `APPLE_MUSIC_SN` | (detected) | Sonos's Apple Music account number, if it can't be detected. |
+| `PUBLIC_URL` | | The https address MusicBox is reachable at from the internet (for Alexa). |
+| `ALEXA_SKILL_ID` | | Your Alexa skill's ID (`amzn1.ask.skill.…`). |
 | `APPLE_TEAM_ID` | | Apple Developer Team ID, for your own Apple Music library (or set it in Settings). |
 | `APPLE_KEY_ID` | | MusicKit key ID. |
 | `APPLE_KEY_FILE` | | Path to the MusicKit `.p8` key inside the container (mount it read-only), instead of pasting it in Settings. |
@@ -130,3 +132,24 @@ With a paid Apple Developer membership, MusicBox can show your own Apple Music p
 4. Tap **Sign in with Apple Music** and log in on Apple's page.
 
 Your playlists and albums then appear in the Apple Music tab. Sonos still plays through the Apple Music account linked in the Sonos app, so library songs are played by their catalogue ID; songs you uploaded yourself that aren't in Apple's catalogue are skipped. Apple's sign-in may need the https address rather than a plain http LAN address.
+
+## Alexa (Echo devices, Alexa mirrors)
+
+Amazon doesn't let apps push music to an Echo, so MusicBox works as a private Alexa skill: say
+"Alexa, ask MusicBox to play Rumours" (or "…play music by Fleetwood Mac", "…play my playlist Sunday Morning",
+"…shuffle my music"). Pause, resume, next and previous work by voice and with the device's buttons.
+It plays your **Jellyfin** library; Apple Music stays on Sonos.
+
+It needs MusicBox reachable over https (for example a Cloudflare Tunnel), because Amazon's servers call it.
+
+1. **Let Amazon through the login.** In Cloudflare Zero Trust › Access, add an application for
+   `music.example.com/alexa` with a **Bypass** policy for Everyone. Everything else stays behind your login.
+   MusicBox checks Amazon's signature on every `/alexa` request and only serves songs through signed links that expire.
+2. **Create the skill** at developer.amazon.com › Alexa › Create skill: name *MusicBox*, *Custom* model,
+   *Provision your own* backend, *Start from scratch*.
+3. **Interfaces:** turn on **Audio Player**.
+4. **JSON Editor:** paste [`alexa/interaction-model.json`](alexa/interaction-model.json), then *Save* and *Build*.
+5. **Endpoint:** HTTPS, `https://music.example.com/alexa`, certificate option
+   *My development endpoint has a certificate from a trusted certificate authority*.
+6. **Test tab:** set testing to *Development*. The skill then works on every Alexa device on your Amazon account, with no publishing.
+7. In MusicBox Settings › Alexa, enter the public address and the skill ID (shown at the top of the skill's page).
