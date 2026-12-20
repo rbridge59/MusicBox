@@ -1,0 +1,149 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "music box",
+      "intents": [
+        {
+          "name": "AMAZON.CancelIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.HelpIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.StopIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.PauseIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.ResumeIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NextIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.PreviousIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.StartOverIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.LoopOnIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.LoopOffIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.ShuffleOnIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.ShuffleOffIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.RepeatIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.FallbackIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NavigateHomeIntent",
+          "samples": []
+        },
+        {
+          "name": "PlayAlbumIntent",
+          "slots": [
+            {
+              "name": "album",
+              "type": "AMAZON.MusicAlbum"
+            }
+          ],
+          "samples": [
+            "play the album {album}",
+            "play album {album}",
+            "play {album}",
+            "put on {album}",
+            "play the record {album}"
+          ]
+        },
+        {
+          "name": "PlayArtistIntent",
+          "slots": [
+            {
+              "name": "artist",
+              "type": "AMAZON.Musician"
+            }
+          ],
+          "samples": [
+            "play music by {artist}",
+            "play songs by {artist}",
+            "play some {artist}",
+            "play the artist {artist}"
+          ]
+        },
+        {
+          "name": "PlayPlaylistIntent",
+          "slots": [
+            {
+              "name": "playlist",
+              "type": "AMAZON.MusicPlaylist"
+            }
+          ],
+          "samples": [
+            "play my playlist {playlist}",
+            "play the playlist {playlist}",
+            "play playlist {playlist}"
+          ]
+        },
+        {
+          "name": "PlaySongIntent",
+          "slots": [
+            {
+              "name": "song",
+              "type": "AMAZON.MusicRecording"
+            }
+          ],
+          "samples": [
+            "play the song {song}",
+            "play song {song}",
+            "play the track {song}"
+          ]
+        },
+        {
+          "name": "ShuffleIntent",
+          "slots": [],
+          "samples": [
+            "shuffle my music",
+            "play my music",
+            "play something",
+            "shuffle everything"
+          ]
+        },
+        {
+          "name": "WhatIsPlayingIntent",
+          "slots": [],
+          "samples": [
+            "what is playing",
+            "what's this song",
+            "what song is this",
+            "who is this"
+          ]
+        }
+      ],
+      "types": []
+    }
+  }
+}
