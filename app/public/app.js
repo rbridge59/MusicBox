@@ -24,6 +24,7 @@ const ICON = {
   input: '<path d="M21 3H3a2 2 0 0 0-2 2v3h2V5h18v14h-7v2h7a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zM1 18v3h3a3 3 0 0 0-3-3zm0-4v2a5 5 0 0 1 5 5h2a7 7 0 0 0-7-7zm0-4v2a9 9 0 0 1 9 9h2c0-6.08-4.93-11-11-11z"/>',
   search: '<path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/>',
   flow: '<path d="M12 3a9 9 0 1 0 9 9h-2a7 7 0 1 1-7-7V3zm1 0v2.07A7 7 0 0 1 18.93 11H21a9 9 0 0 0-8-8zm-1 5a4 4 0 1 0 4 4h-2a2 2 0 1 1-2-2V8z"/>',
+  tune: '<path d="M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z"/>',
   pin: '<path d="M16 9V4h1V2H7v2h1v5l-2 2v2h5.2v7h1.6v-7H18v-2l-2-2z"/>',
   endless: '<path d="M18.6 6.62c-1.44 0-2.8.56-3.77 1.53L12 10.66 10.48 12h.01L7.8 14.39c-.64.64-1.49.99-2.4.99a3.38 3.38 0 0 1 0-6.76c.91 0 1.76.35 2.44 1.03l1.13 1 1.51-1.34L9.22 8.2A5.37 5.37 0 0 0 5.4 6.62C2.42 6.62 0 9.04 0 12s2.42 5.38 5.4 5.38c1.44 0 2.8-.56 3.77-1.53l2.83-2.5.01.01L13.52 12h-.01l2.69-2.39c.64-.64 1.49-.99 2.4-.99a3.38 3.38 0 0 1 0 6.76c-.9 0-1.76-.35-2.44-1.03l-1.14-1.01-1.51 1.34 1.27 1.12a5.39 5.39 0 0 0 3.82 1.57c2.98 0 5.4-2.41 5.4-5.38s-2.42-5.37-5.4-5.37z"/>',
   coll: '<path d="M4 6H2v14a2 2 0 0 0 2 2h14v-2H4V6zm16-4H8a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm-1 9h-4v4h-2v-4H9V9h4V5h2v4h4v2z"/>',
@@ -88,7 +89,7 @@ function connect() {
   const es = new EventSource('/api/events');
   es.addEventListener('state', (e) => {
     const d = JSON.parse(e.data);
-    S.groups = d.groups; S.players = d.players; S.jellyfin = d.jellyfin; S.error = d.error;
+    S.groups = [...d.groups, ...(d.cast || []).filter((c) => c.online)]; S.players = d.players; S.jellyfin = d.jellyfin; S.error = d.error;
     $('#title').textContent = d.title || 'MusicBox';
     S.posAt = Date.now();
     renderNow();
@@ -295,7 +296,7 @@ function renderRooms() {
   const inputs = S.players.filter((p) => p.lineIn || p.tv);
   view.innerHTML = `
     <div class="section-head">Now controlling</div>
-    <div class="groups">${S.groups.map((x) => {
+    <div class="groups">${S.groups.filter((x) => !x.cast).map((x) => {
       const i = nowInfo(x);
       return `<button class="group ${x.id === g.id ? 'on' : ''}" data-group="${x.id}">
         ${img(i.art, 'thumb')}
@@ -303,6 +304,23 @@ function renderRooms() {
         <span class="g-play" data-gtoggle="${x.id}">${ic(i.playing ? 'pause' : 'play')}</span>
       </button>`;
     }).join('')}</div>
+    ${S.groups.some((x) => x.cast) ? `<div class="section-head">Google speakers<span class="muted small">your Jellyfin music only</span></div>
+    <div class="groups">${S.groups.filter((x) => x.cast).map((x) => {
+      const i = nowInfo(x);
+      return `<div class="group cast-dev ${x.id === g.id ? 'on' : ''}">
+        <button class="g-main" data-group="${x.id}">
+          ${img(i.art, 'thumb')}
+          <div class="g-text"><div class="t1">${esc(x.name)}</div><div class="t2">${i.playing ? '▶ ' : ''}${esc(x.now && x.now.title ? [x.now.title, x.now.artist].filter(Boolean).join(' · ') : x.model || 'Idle')}</div></div>
+        </button>
+        <div class="room-vol">
+          <button class="tiny-btn" data-mute="${x.id}" aria-label="Mute">${ic(x.mute ? 'mute' : 'vol')}</button>
+          <input type="range" class="rvol" data-uuid="${x.id}" min="0" max="100" value="${x.volume}" style="--pct:${x.volume}%">
+          <span class="vol-n">${x.volume}</span>
+          ${x.now && x.now.title ? `<button class="tiny-btn" data-gtoggle="${x.id}">${ic(i.playing ? 'pause' : 'play')}</button>` : ''}
+        </div>
+      </div>`;
+    }).join('')}</div>` : ''}
+    ${g.cast ? `<div class="hint small">${esc(g.name)} is a Google device. It plays on its own and can't join Sonos rooms. Pick an album or playlist from Jellyfin to play it here.</div>` : `
     <div class="section-head">Rooms playing with ${esc(player(g.coordinator)?.name || '')}<span class="muted small">tap to add or remove</span></div>
     <div class="rooms">${S.players.map((p) => {
       const inG = g.members.includes(p.uuid);
@@ -315,13 +333,14 @@ function renderRooms() {
           <button class="tiny-btn" data-mute="${p.uuid}" aria-label="Mute">${ic(p.mute ? 'mute' : 'vol')}</button>
           <input type="range" class="rvol" data-uuid="${p.uuid}" min="0" max="100" value="${p.volume}" style="--pct:${p.volume}%">
           <span class="vol-n">${p.volume}</span>
+          ${p.online ? `<button class="tiny-btn" data-tone="${p.uuid}" aria-label="Sound settings">${ic('tune')}</button>` : ''}
         </div>
       </div>`;
     }).join('')}</div>
     <div class="row-btns">
       <button class="btn ghost" data-all="1">All rooms</button>
       <button class="btn ghost" data-solo="1">Just ${esc(player(g.coordinator)?.name || '')}</button>
-    </div>
+    </div>`}
     ${inputs.length ? `<div class="section-head">Inputs</div><div class="inputs">${inputs.map((p) => `
       <button class="chip" data-linein="${p.uuid}">${ic('input')} ${esc(p.name)} ${p.tv ? 'TV' : 'line-in'}</button>`).join('')}</div>` : ''}
   `;
@@ -348,8 +367,10 @@ function bindRooms() {
       rb.parentElement.classList.toggle('on');
       return guard(api('/api/group', { coordinator: g.coordinator, members }));
     }
+    const tb = e.target.closest('[data-tone]');
+    if (tb) return openTone(tb.dataset.tone);
     const mb = e.target.closest('[data-mute]');
-    if (mb) { const p = player(mb.dataset.mute); return guard(api('/api/mute', { uuid: p.uuid, mute: !p.mute })); }
+    if (mb) { const p = player(mb.dataset.mute) || S.groups.find((x) => x.id === mb.dataset.mute); return guard(api('/api/mute', { uuid: mb.dataset.mute, mute: !p.mute })); }
     if (e.target.closest('[data-all]')) return guard(api('/api/group', { coordinator: g.coordinator, members: S.players.filter((p) => p.online).map((p) => p.uuid) }));
     if (e.target.closest('[data-solo]')) return guard(api('/api/group', { coordinator: g.coordinator, members: [] }));
     const li = e.target.closest('[data-linein]');
@@ -370,6 +391,50 @@ function bindRooms() {
     guard(api('/api/volume', { uuid: s.dataset.uuid, volume: Number(s.value) }));
     setTimeout(() => S.dragging.delete(`vol:${s.dataset.uuid}`), 1000);
   });
+}
+
+// ---- Sound settings (tone) for one room ----
+async function openTone(uuid) {
+  let t;
+  try { t = await api(`/api/tone?uuid=${encodeURIComponent(uuid)}`); } catch (e) { return toast(e.message, true); }
+  const slider = (k, label) => `<label class="tone-row"><span>${label}</span>
+      <input type="range" class="rvol" data-tk="${k}" min="-10" max="10" step="1" value="${t[k]}" style="--pct:${(t[k] + 10) * 5}%">
+      <span class="vol-n" data-tn="${k}">${t[k] > 0 ? '+' : ''}${t[k]}</span></label>`;
+  const check = (k, label, help) => `<label class="check"><input type="checkbox" data-tc="${k}" ${t[k] ? 'checked' : ''}> ${label}</label>${help ? `<p class="small muted">${help}</p>` : ''}`;
+  openSheet(`<div class="settings tone" id="tone">
+    <div class="menu-title">${esc(t.name)} sound<button type="button" class="icon-btn" data-close="1">${ic('close')}</button></div>
+    ${slider('bass', 'Bass')}
+    ${slider('treble', 'Treble')}
+    ${check('loudness', 'Loudness', 'Boosts bass and treble at low volume.')}
+    ${t.tv && 'nightMode' in t ? check('nightMode', 'Night sound', 'Quieter loud bits, clearer quiet bits, for late-night TV.') : ''}
+    ${t.tv && 'speech' in t ? check('speech', 'Speech enhancement', 'Makes dialogue easier to hear.') : ''}
+    <div class="row-btns">
+      <button type="button" class="btn ghost" id="tone-reset">Reset to flat</button>
+      <button type="button" class="btn ghost" id="tone-all">Use bass and treble in every room</button>
+    </div>
+    <p class="small muted">Sonos S1 speakers have bass, treble and loudness, not a multi-band equaliser.</p>
+  </div>`);
+  const box = $('#tone');
+  const send = (patch) => guard(api('/api/tone', { uuid, ...patch }));
+  box.addEventListener('input', (e) => {
+    const r = e.target.closest('[data-tk]');
+    if (!r) return;
+    const v = Number(r.value);
+    r.style.setProperty('--pct', `${(v + 10) * 5}%`);
+    box.querySelector(`[data-tn="${r.dataset.tk}"]`).textContent = `${v > 0 ? '+' : ''}${v}`;
+    clearTimeout(r._t);
+    r._t = setTimeout(() => send({ [r.dataset.tk]: v }), 150);
+  });
+  box.addEventListener('change', (e) => {
+    const c = e.target.closest('[data-tc]');
+    if (c) send({ [c.dataset.tc]: c.checked });
+  });
+  $('#tone-reset').onclick = () => guard(api('/api/tone', { uuid, bass: 0, treble: 0, loudness: true }).then(() => openTone(uuid)));
+  $('#tone-all').onclick = () => {
+    const v = (k) => Number(box.querySelector(`[data-tk="${k}"]`).value);
+    guard(api('/api/tone', { all: true, bass: v('bass'), treble: v('treble'), loudness: box.querySelector('[data-tc="loudness"]').checked })
+      .then((r) => toast(`Set in ${r.rooms} rooms`)));
+  };
 }
 
 // ---- queue ----

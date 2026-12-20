@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { SonosSystem } from './sonos.js';
 import { AppleMusic } from './apple.js';
 import { AppleLibrary } from './applelibrary.js';
+import { CastManager } from './cast.js';
 import { AlexaSkill } from './alexa.js';
 import { Readable } from 'node:stream';
 import crypto from 'node:crypto';
@@ -99,6 +100,8 @@ const appleLib = new AppleLibrary(config);
 const jellyfin = new Jellyfin(config);
 const lastfm = new LastFm({ getConfig: config, saveConfig, dataDir: DATA_DIR, log });
 const info = new Info({ lastfm, getConfig: config, log });
+const cast = new CastManager({ hosts: (process.env.CAST_HOSTS || '').split(/[\s,;]+/).filter(Boolean), log });
+if (process.env.CAST_DISCOVERY !== 'false') cast.start();
 // A random secret kept in /data, used to sign the Alexa stream links.
 const SECRET_FILE = path.join(DATA_DIR, 'secret.key');
 let dataSecret;
@@ -112,7 +115,7 @@ const history = new History({ dataDir: DATA_DIR, log });
 const endless = new EndlessMix({ sonos, apple, jellyfin, lastfm, history, dataDir: DATA_DIR, log });
 sonos.on('change', () => {
   const snap = sonos.snapshot();
-  try { lastfm.observe(snap.groups); } catch (e) { log.warn(`scrobble: ${e.message}`); }
+  try { lastfm.observe([...snap.groups, ...cast.list()]); } catch (e) { log.warn(`scrobble: ${e.message}`); }
   try { history.observe(snap.groups, snap.players, sonos.status); } catch (e) { log.warn(`history: ${e.message}`); }
   endless.check().catch(() => {});
 });
@@ -140,6 +143,7 @@ let pending = null;
 function stateJson() {
   const snap = sonos.snapshot();
   snap.groups.forEach((g) => { g.endless = endless.enabled(g.id); });
+  snap.cast = cast.list();
   return JSON.stringify({ ...snap, jellyfin: jellyfin.configured, title: config().title });
 }
 function broadcast() {
@@ -153,6 +157,10 @@ function broadcast() {
   }, 150);
 }
 sonos.on('change', broadcast);
+cast.on('change', () => {
+  try { lastfm.observe([...sonos.snapshot().groups, ...cast.list()]); } catch {}
+  broadcast();
+});
 sonos.on('queue', (id) => { for (const res of clients) res.write(`event: queue\ndata: ${JSON.stringify({ group: id })}\n\n`); });
 setInterval(() => { for (const res of clients) res.write(': ping\n\n'); }, 20000);
 
@@ -236,16 +244,36 @@ const route = (method, pattern, handler) => routes.push({ method, re: new RegExp
 
 route('GET', '/api/state', async () => JSON.parse(stateJson()));
 
-route('POST', '/api/transport', async ({ body }) => sonos.transport(body.group, body.action, body.value));
+route('POST', '/api/transport', async ({ body }) => {
+  if (CastManager.isCast(body.group)) { await cast.device(body.group).control(body.action, body.value); return { ok: true }; }
+  return sonos.transport(body.group, body.action, body.value);
+});
 route('POST', '/api/volume', async ({ body }) => {
+  const castId = [body.uuid, body.group].find((x) => CastManager.isCast(x));
+  if (castId) { await cast.device(castId).control('volume', Number(body.volume)); return { ok: true }; }
   if (body.uuid) await sonos.setVolume(body.uuid, Number(body.volume));
   else await sonos.setGroupVolume(body.group, Number(body.volume));
   return { ok: true };
 });
-route('POST', '/api/mute', async ({ body }) => { await sonos.setMute(body.uuid, !!body.mute); return { ok: true }; });
+route('POST', '/api/mute', async ({ body }) => {
+  if (CastManager.isCast(body.uuid)) { await cast.device(body.uuid).control('mute', !!body.mute); return { ok: true }; }
+  await sonos.setMute(body.uuid, !!body.mute); return { ok: true };
+});
+route('GET', '/api/cast', async () => ({ devices: cast.list() }));
+route('POST', '/api/cast/discover', async () => ({ devices: await cast.discover() }));
 route('POST', '/api/group', async ({ body }) => sonos.setGroup(body.coordinator, body.members || []));
 route('POST', '/api/ungroup', async ({ body }) => sonos.ungroup(body.uuid));
 route('POST', '/api/linein', async ({ body }) => sonos.playLineIn(body.group, body.source));
+route('GET', '/api/tone', async ({ query }) => sonos.getTone(query.get('uuid')));
+route('POST', '/api/tone', async ({ body }) => {
+  const { uuid, all, ...t } = body;
+  if (all) {
+    const players = [...sonos.players.values()].filter((p) => p.online !== false);
+    await Promise.all(players.map((p) => sonos.setTone(p.uuid, { bass: t.bass, treble: t.treble, loudness: t.loudness }).catch(() => {})));
+    return { ok: true, rooms: players.length };
+  }
+  return sonos.setTone(uuid, t);
+});
 
 route('GET', '/api/queue', async ({ query }) => sonos.getQueue(query.get('group')));
 route('POST', '/api/queue/clear', async ({ body }) => { await sonos.clearQueue(body.group); return { ok: true }; });
@@ -333,6 +361,11 @@ async function playJellyfin(body) {
   let tracks = await jellyfin.tracksFor(body.type, body.id);
   let start = Number(body.start) || 0;
   if (body.shuffle) { tracks = shuffled(tracks); start = 0; }
+  if (CastManager.isCast(body.group)) {
+    if ((body.mode || 'now') !== 'now') throw Object.assign(new Error('Google devices can only play now, not queue'), { status: 400 });
+    await cast.device(body.group).load(tracks.map((t) => jellyfin.castItem(t)), start);
+    return { ok: true };
+  }
   return sonos.playItems(body.group, tracks.map((t) => jellyfin.sonosItem(t)), body.mode || 'now', start);
 }
 route('POST', '/api/jellyfin/play', async ({ body }) => playJellyfin(body));
@@ -606,6 +639,12 @@ const server = http.createServer(async (req, res) => {
   try {
     const body = req.method === 'POST' ? await readBody(req) : {};
     const params = r.re.exec(pathname).groups || {};
+    const castOk = ['/api/transport', '/api/volume', '/api/mute', '/api/jellyfin/play'];
+    if (CastManager.isCast(body.group || url.searchParams.get('group')) && !castOk.includes(pathname)) {
+      if (pathname === '/api/queue' && req.method === 'GET') return send(res, 200, { items: cast.device(url.searchParams.get('group')).queue.map((t, i) => ({ index: i + 1, title: t.title, artist: t.artist, album: t.album, art: t.art, duration: t.duration })), total: cast.device(url.searchParams.get('group')).queue.length, cast: true });
+      if (pathname === '/api/endless' && req.method === 'GET') return send(res, 200, { enabled: false });
+      throw Object.assign(new Error('Google devices can play your Jellyfin music only. Apple Music, favourites and Sonos playlists play on Sonos rooms.'), { status: 400 });
+    }
     const out = await r.handler({ req, body, query: url.searchParams, params });
     send(res, 200, out ?? { ok: true });
   } catch (e) {
