@@ -110,7 +110,7 @@ Everything in Settings can also be set in `docker-compose.yml`. Values saved in 
 | `APP_TITLE` | `MusicBox` | Title in the header. |
 | `LASTFM_API_KEY`, `LASTFM_SECRET` | | Last.fm API account (connect your Last.fm user in Settings). |
 | `LASTFM_SCROBBLE_RADIO` | `false` | Also scrobble radio stations. |
-| `POLL_MS` | `1500` | How often the speakers are checked. |
+| `POLL_MS` | `1500` | Base check interval. A playing room is checked every 2 intervals, idle rooms and volumes every 10, and a room that doesn't answer backs off up to a minute, to keep traffic on the Sonos wireless mesh low. |
 
 The app has no login, so keep it on your home network and don't forward its port to the internet.
 
