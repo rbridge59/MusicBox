@@ -68,7 +68,7 @@
           "slots": [
             {
               "name": "album",
-              "type": "AMAZON.MusicAlbum"
+              "type": "AMAZON.SearchQuery"
             }
           ],
           "samples": [
@@ -84,7 +84,7 @@
           "slots": [
             {
               "name": "artist",
-              "type": "AMAZON.Musician"
+              "type": "AMAZON.SearchQuery"
             }
           ],
           "samples": [
@@ -99,7 +99,7 @@
           "slots": [
             {
               "name": "playlist",
-              "type": "AMAZON.MusicPlaylist"
+              "type": "AMAZON.SearchQuery"
             }
           ],
           "samples": [
@@ -113,7 +113,7 @@
           "slots": [
             {
               "name": "song",
-              "type": "AMAZON.MusicRecording"
+              "type": "AMAZON.SearchQuery"
             }
           ],
           "samples": [
