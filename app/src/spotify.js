@@ -47,7 +47,7 @@ export class Spotify {
   get clientId() { return (this.getConfig().spotifyClientId || '').trim(); }
   get configured() { return !!this.clientId; }
   get signedIn() { return this.configured && !!this.getConfig().spotifyRefreshToken; }
-  status() { return { configured: this.configured, signedIn: this.signedIn, user: this.getConfig().spotifyUser || '' }; }
+  status() { const c = this.getConfig(); return { configured: this.configured, signedIn: this.signedIn, user: c.spotifyUser || '', product: c.spotifyProduct || '' }; }
 
   redirectUri(origin) {
     const base = (this.getConfig().publicUrl || origin || '').replace(/\/+$/, '');
@@ -82,14 +82,14 @@ export class Spotify {
     this.access = { token: tok.access_token, exp: Date.now() + (tok.expires_in || 3600) * 1000 };
     try {
       const me = await this.call('/v1/me');
-      this.saveConfig({ spotifyUser: me.display_name || me.id || '' });
-    } catch {}
+      this.saveConfig({ spotifyUser: me.display_name || me.id || '', spotifyProduct: me.product || '' });
+    } catch (e) { this.log.warn?.(`spotify: signed in, but reading the account failed: ${e.message}`); }
     return this.status();
   }
 
   signOut() {
     this.access = null;
-    this.saveConfig({ spotifyRefreshToken: '', spotifyUser: '' });
+    this.saveConfig({ spotifyRefreshToken: '', spotifyUser: '', spotifyProduct: '' });
     return this.status();
   }
 
@@ -132,8 +132,15 @@ export class Spotify {
       return this.call(path, retried + 1);
     }
     if (res.status >= 500 && retried < 2) return this.call(path, retried + 1);
-    if (res.status === 403) throw fail('Spotify refused this. Personal Spotify developer apps need the account owner to have Premium.', 424);
-    if (!res.ok) throw fail(`Spotify request failed (${res.status})`, 424);
+    if (!res.ok) {
+      // Pass on Spotify's own reason (never the token) so it can be fixed.
+      const why = await res.json().then((j) => j?.error?.message || j?.error_description || '').catch(() => '');
+      this.log.warn?.(`spotify ${res.status} on ${path.split('?')[0].replace(/^https?:\/\/[^/]+/, '')}: ${why || 'no reason given'}`);
+      if (res.status === 403) {
+        throw fail(`Spotify refused this${why ? ` ("${why}")` : ''}. Spotify only lets personal apps work when the app's owner has Premium and the signed-in account is listed under the app's User Management.`, 424);
+      }
+      throw fail(`Spotify request failed (${res.status}${why ? `: ${why}` : ''})`, 424);
+    }
     return res.json();
   }
 

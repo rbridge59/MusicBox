@@ -83,7 +83,7 @@ const config = () => {
 function saveConfig(patch) {
   const allowed = ['sonosHosts', 'jellyfinUrl', 'jellyfinApiKey', 'jellyfinUser', 'jellyfinQuality', 'appleCountry', 'appleSn', 'title',
     'appleTeamId', 'appleKeyId', 'appleKey', 'appleUserToken', 'alexaSkillId', 'publicUrl',
-    'spotifyClientId', 'spotifyRefreshToken', 'spotifyUser', 'spotifySn',
+    'spotifyClientId', 'spotifyRefreshToken', 'spotifyUser', 'spotifyProduct', 'spotifySn',
     'lastfmApiKey', 'lastfmSecret', 'lastfmSession', 'lastfmUser', 'lastfmEnabled', 'lastfmRadio'];
   const secret = ['jellyfinApiKey', 'lastfmSecret', 'lastfmApiKey', 'appleKey'];
   for (const k of allowed) {
