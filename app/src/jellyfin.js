@@ -16,12 +16,14 @@ export class Jellyfin {
   get base() { return (this.getConfig().jellyfinUrl || '').replace(/\/+$/, ''); }
   get key() { return this.getConfig().jellyfinApiKey || ''; }
   get configured() { return !!(this.base && this.key); }
+  // Jellyfin 10.11+ refuses the old X-Emby-Token header and api_key= by default.
+  authHeader() { return `MediaBrowser Token="${this.key}"`; }
 
   async api(path, params = {}) {
     if (!this.configured) throw Object.assign(new Error('Jellyfin is not set up yet. Open Settings to add it.'), { status: 400 });
     const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== '')).toString();
     const res = await fetch(`${this.base}${path}${qs ? `?${qs}` : ''}`, {
-      headers: { 'X-Emby-Token': this.key, Accept: 'application/json' },
+      headers: { Authorization: this.authHeader(), Accept: 'application/json' },
       signal: AbortSignal.timeout(10000),
     });
     if (res.status === 401) throw Object.assign(new Error('Jellyfin rejected the API key'), { status: 502 });
@@ -170,16 +172,16 @@ export class Jellyfin {
       && !(container === 'm4a' && codec === 'alac' && bitDepth > 16);
     if (mode !== 'mp3' && nativeOk) {
       const ext = container === 'mp4' ? 'm4a' : container;
-      return { url: `${this.base}/Audio/${it.Id}/stream.${ext}?static=true&api_key=${this.key}`, mime: NATIVE[container] };
+      return { url: `${this.base}/Audio/${it.Id}/stream.${ext}?static=true&ApiKey=${encodeURIComponent(this.key)}`, mime: NATIVE[container] };
     }
     if (mode === 'flac' || (mode === 'auto' && (container === 'flac' || codec === 'flac' || codec === 'alac'))) {
       // Hi-res lossless: convert to CD quality FLAC, which every S1 speaker plays.
       return {
-        url: `${this.base}/Audio/${it.Id}/stream.flac?audioCodec=flac&maxAudioSampleRate=48000&maxAudioBitDepth=16&api_key=${this.key}`,
+        url: `${this.base}/Audio/${it.Id}/stream.flac?audioCodec=flac&maxAudioSampleRate=48000&maxAudioBitDepth=16&ApiKey=${encodeURIComponent(this.key)}`,
         mime: 'audio/flac',
       };
     }
-    return { url: `${this.base}/Audio/${it.Id}/stream.mp3?audioCodec=mp3&audioBitRate=320000&maxAudioSampleRate=48000&api_key=${this.key}`, mime: 'audio/mpeg' };
+    return { url: `${this.base}/Audio/${it.Id}/stream.mp3?audioCodec=mp3&audioBitRate=320000&maxAudioSampleRate=48000&ApiKey=${encodeURIComponent(this.key)}`, mime: 'audio/mpeg' };
   }
 
   // For Google Cast devices, which fetch the stream themselves.

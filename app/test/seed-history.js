@@ -21,7 +21,7 @@ let id = 7000;
 const tracks = lib.flatMap(([artist, album, ts], ai) => ts.map((title) => ({
   artist, album, title, duration: 180 + ((id * 37) % 120),
   ...(ai % 3 === 2
-    ? { uri: `http://127.0.0.30:8096/Audio/alb${ai}-t${id}/stream.flac?static=true&api_key=test-key`, service: 'Jellyfin', art: `http://127.0.0.30:8096/Items/alb${ai}/Images/Primary` }
+    ? { uri: `http://127.0.0.30:8096/Audio/alb${ai}-t${id}/stream.flac?static=true&ApiKey=test-key`, service: 'Jellyfin', art: `http://127.0.0.30:8096/Items/alb${ai}/Images/Primary` }
     : { uri: `x-sonos-http:song%3a${id++}.mp4?sid=204&flags=8224&sn=3`, service: 'Apple Music', art: `http://127.0.0.11:1400/getaa?u=${encodeURIComponent(album)}` }),
 })));
 let seed = 42;

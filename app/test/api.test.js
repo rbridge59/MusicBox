@@ -88,7 +88,7 @@ test('Jellyfin album plays from the tapped track with album order kept', async (
   assert.equal(now.service, 'Jellyfin');
   // Stream URLs: 44.1k FLAC direct, 96k/24-bit converted to 48k/16-bit FLAC, MP3 direct.
   const adds = calls.filter((c) => c.action === 'AddURIToQueue' && c.room === 'Bedroom').map((c) => c.args.EnqueuedURI);
-  assert.match(adds[0], /\/Audio\/alb0-t1\/stream\.flac\?static=true&api_key=test-key$/);
+  assert.match(adds[0], /\/Audio\/alb0-t1\/stream\.flac\?static=true&ApiKey=test-key$/);
   assert.match(adds[1], /\/Audio\/alb0-t2\/stream\.mp3\?static=true/);
   assert.match(adds[2], /stream\.flac\?audioCodec=flac&maxAudioSampleRate=48000&maxAudioBitDepth=16/);
 });
@@ -145,6 +145,13 @@ test('settings keep the Jellyfin key secret and art proxy only fetches known hos
   const s = await get('/api/settings');
   assert.ok(!JSON.stringify(s).includes('test-key'));
   await post('/api/settings', { jellyfinUser: 'russell', jellyfinApiKey: '' });
+  assert.equal((await post('/api/jellyfin/test', {})).ok, true);
+  // A refused key comes back as 424 with the real reason, not a bare 502.
+  await post('/api/settings', { jellyfinApiKey: 'wrong-key' });
+  const bad = await fetch(`${base}/api/jellyfin/test`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  assert.equal(bad.status, 424);
+  assert.match((await bad.json()).error, /rejected the API key/);
+  await post('/api/settings', { jellyfinApiKey: 'test-key' });
   assert.equal((await post('/api/jellyfin/test', {})).ok, true);
   assert.equal((await fetch(`${base}/api/art?u=${encodeURIComponent('http://169.254.169.254/latest')}`)).status, 400);
   const art = await fetch(`${base}/api/art?u=${encodeURIComponent(`http://${speakers[0].ip}:1400/getaa?u=x`)}`);
@@ -281,7 +288,7 @@ test('My Flow, Quick Play and Endless Mix over the API', async () => {
     assert.ok(flow.flows.find((f) => f.id === 'on-repeat'));
     assert.ok(flow.insights.length >= 3);
     const detail = await g2('/api/flow/on-repeat');
-    assert.ok(!JSON.stringify(detail).includes('api_key'), 'stream URLs with the Jellyfin key stay on the server');
+    assert.ok(!JSON.stringify(detail).includes('ApiKey') && !JSON.stringify(detail).includes('api_key'), 'stream URLs with the Jellyfin key stay on the server');
     const conserv = speakers[1].uuid;
     calls.length = 0;
     await p2('/api/flow/play', { group: conserv, id: 'on-repeat' });
