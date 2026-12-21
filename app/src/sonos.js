@@ -20,6 +20,9 @@ const STREAM_PREFIXES = [
   'x-rincon-mp3radio:', 'aac:', 'hls-radio:', 'x-rincon-stream:', 'x-sonos-htastream:',
 ];
 
+const ENQUEUE_RETRIES = 3;
+const ENQUEUE_RETRY_MS = Number(process.env.ENQUEUE_RETRY_MS || 1500);
+
 export class SoapError extends Error {
   constructor(message, code, status) {
     super(message);
@@ -618,11 +621,22 @@ export class SonosSystem extends EventEmitter {
   }
 
   async addToQueue(host, uri, metadata, asNext = false, position = 0) {
-    const r = await soap(host, 'AVTransport', 'AddURIToQueue', {
-      InstanceID: 0, EnqueuedURI: uri, EnqueuedURIMetaData: metadata || '',
-      DesiredFirstTrackNumberEnqueued: position, EnqueueAsNext: asNext ? 1 : 0,
-    });
-    return { first: Number(r.FirstTrackNumberEnqueued) || 0, added: Number(r.NumTracksAdded) || 1 };
+    // On a lossy wireless mesh a speaker sometimes answers 800 ("failed") or
+    // can't be reached; the same add usually works a moment later. A timeout
+    // isn't retried, because the add may have gone through.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const r = await soap(host, 'AVTransport', 'AddURIToQueue', {
+          InstanceID: 0, EnqueuedURI: uri, EnqueuedURIMetaData: metadata || '',
+          DesiredFirstTrackNumberEnqueued: position, EnqueueAsNext: asNext ? 1 : 0,
+        });
+        return { first: Number(r.FirstTrackNumberEnqueued) || 0, added: Number(r.NumTracksAdded) || 1 };
+      } catch (e) {
+        const retryable = String(e.code) === '800' || e.status === 502;
+        if (!retryable || attempt >= ENQUEUE_RETRIES) throw e;
+        await new Promise((r) => setTimeout(r, ENQUEUE_RETRY_MS * (attempt + 1)));
+      }
+    }
   }
 
   /**

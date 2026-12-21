@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
-import { startMock, speakers, calls, lastfmMock, appleLibMock, startCastMock, castMock, spotifyMock } from './mock-sonos.js';
+import { startMock, speakers, calls, lastfmMock, appleLibMock, startCastMock, castMock, spotifyMock, enqueueMock } from './mock-sonos.js';
 import crypto from 'node:crypto';
 import { LastFm } from '../src/lastfm.js';
 import { parseDidl, hmsToSeconds } from '../src/xml.js';
@@ -45,7 +45,7 @@ before(async () => {
       ...process.env, PORT: String(PORT), DATA_DIR: data, SONOS_HOSTS: speakers[2].ip, POLL_MS: '500',
       JELLYFIN_URL: 'http://127.0.0.30:8096', JELLYFIN_API_KEY: 'test-key',
       APPLE_SEARCH_BASE: 'http://127.0.0.31:8080', APPLE_CHART_BASE: 'http://127.0.0.31:8080',
-      WIKI_BASE: 'http://127.0.0.31:8080', APPLE_MUSIC_API_BASE: 'http://127.0.0.31:8080', APPLE_RETRY_MS: '5', SPOTIFY_API_BASE: 'http://127.0.0.31:8080/spotify', SPOTIFY_ACCOUNTS_BASE: 'http://127.0.0.31:8080/spaccounts', CAST_HOSTS: '127.0.0.40', CAST_TLS: 'false', ALEXA_SKIP_VERIFY: 'true', ALEXA_SKILL_ID: 'amzn1.ask.skill.test', PUBLIC_URL: 'http://127.0.0.1:18090', LASTFM_API_BASE: 'http://127.0.0.31:8080/2.0/',
+      WIKI_BASE: 'http://127.0.0.31:8080', APPLE_MUSIC_API_BASE: 'http://127.0.0.31:8080', APPLE_RETRY_MS: '5', ENQUEUE_RETRY_MS: '5', SPOTIFY_API_BASE: 'http://127.0.0.31:8080/spotify', SPOTIFY_ACCOUNTS_BASE: 'http://127.0.0.31:8080/spaccounts', CAST_HOSTS: '127.0.0.40', CAST_TLS: 'false', ALEXA_SKIP_VERIFY: 'true', ALEXA_SKILL_ID: 'amzn1.ask.skill.test', PUBLIC_URL: 'http://127.0.0.1:18090', LASTFM_API_BASE: 'http://127.0.0.31:8080/2.0/',
     },
     stdio: 'ignore',
   });
@@ -541,4 +541,14 @@ test('Spotify: PKCE sign-in, your playlists and albums, search, and play through
   await post('/api/spotify/signout', {});
   assert.equal((await get('/api/spotify/status')).signedIn, false);
   assert.ok(spotifyMock.tokens.every((t) => !t.client_secret), 'PKCE: no client secret is ever sent');
+});
+
+test('a speaker that briefly refuses to add a song (UPnP 800) is asked again, so no songs go missing', async () => {
+  calls.length = 0;
+  enqueueMock.failNext = 2;
+  await post('/api/apple/play', { group: BEDROOM, type: 'album', id: '900', title: 'Rumours', start: 1 });
+  await sleep(500);
+  assert.equal(enqueueMock.failNext, 0);
+  const q = await get(`/api/queue?group=${BEDROOM}`);
+  assert.equal(q.total, 6);
 });
