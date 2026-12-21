@@ -53,6 +53,8 @@ function topology() {
   return `<ZoneGroupState><ZoneGroups>${groups.join('')}</ZoneGroups><VanishedDevices></VanishedDevices></ZoneGroupState>`;
 }
 
+export const enqueueMock = { failNext: 0 };
+
 const FAVS = [
   { title: 'Chill Vibes', desc: 'Apple Music playlist', uri: 'x-rincon-cpcontainer:1006206cplaylist%3apl.abc?sid=204&flags=8300&sn=3', cls: 'object.container.playlistContainer', color: 3 },
   { title: 'BBC Radio 6 Music', desc: 'TuneIn', uri: 'x-sonosapi-stream:s24940?sid=254&flags=8224&sn=0', cls: 'object.item.audioItem.audioBroadcast', color: 1 },
@@ -169,6 +171,7 @@ function handle(s, action, a) {
     }
     case 'AddURIToQueue': {
       if (a.EnqueuedURI.includes('/missing/')) throw Object.assign(new Error(action), { code: 714 });
+      if (enqueueMock.failNext > 0) { enqueueMock.failNext--; throw Object.assign(new Error(action), { code: 800 }); }
       const title = /<dc:title>([^<]*)/.exec(a.EnqueuedURIMetaData || '')?.[1] || a.EnqueuedURI;
       const artist = /<dc:creator>([^<]*)/.exec(a.EnqueuedURIMetaData || '')?.[1] || 'Unknown artist';
       const album = /<upnp:album>([^<]*)/.exec(a.EnqueuedURIMetaData || '')?.[1] || '';
