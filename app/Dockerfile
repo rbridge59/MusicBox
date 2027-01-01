@@ -1,7 +1,8 @@
 FROM node:22-alpine
 WORKDIR /app
 ENV NODE_ENV=production PORT=8080 DATA_DIR=/data RUN_AS=1000:1000
-COPY package.json ./
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
 COPY src ./src
 COPY public ./public
 # Starts as root, makes /data writable, then runs as the unprivileged node user (RUN_AS).

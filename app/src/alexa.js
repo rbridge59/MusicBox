@@ -22,7 +22,9 @@ export class AlexaSkill {
     this.secret = dataSecret;
     this.log = log || console;
     this.certs = new Map();
-    this.queues = new Map(); // deviceId -> { tracks: [{id,title,artist,album,art}], index }
+    this.queues = new Map(); // deviceId -> { tracks: [{id,title,artist,album,art,duration}], index, state, offset, at }
+    this.onLaunch = () => null; // songs picked in the app for this device, if any (see echo.js)
+    this.onChange = () => {};
   }
 
   get skillId() { return (this.getConfig().alexaSkillId || '').trim(); }
@@ -98,6 +100,14 @@ export class AlexaSkill {
     const device = body.context?.System?.device?.deviceId || 'default';
     const type = req.type || '';
 
+    if (type === 'LaunchRequest') {
+      const picked = this.onLaunch(device);
+      if (picked) {
+        this.queues.set(device, picked);
+        this.onChange();
+        return { version: '1.0', response: { shouldEndSession: true, directives: [this.playDirective(picked, 'REPLACE_ALL')] } };
+      }
+    }
     if (type === 'LaunchRequest') return speak('MusicBox is ready. Say an album, artist or playlist, like: play Rumours.', true);
     if (type === 'SessionEndedRequest') return { version: '1.0', response: {} };
     if (type.startsWith('AudioPlayer.')) return this.audioEvent(device, req);
@@ -152,15 +162,21 @@ export class AlexaSkill {
       label = kind === 'artist' ? `music by ${pick.title}` : `${pick.title}${pick.artist ? ` by ${pick.artist}` : ''}`;
     }
     if (!tracks.length) return speak(`There's nothing to play in ${name || 'your library'}.`);
-    const q = {
-      tracks: tracks.slice(0, 300).map((it) => ({
-        id: it.Id, title: it.Name, artist: (it.Artists || []).join(', ') || it.AlbumArtist || '', album: it.Album || '',
-        art: this.jellyfin.image(it.ImageTags?.Primary ? it.Id : it.AlbumId, it.ImageTags?.Primary || it.AlbumPrimaryImageTag) || '',
-      })),
-      index: 0,
-    };
+    const q = this.makeQueue(tracks);
     this.queues.set(device, q);
     return { version: '1.0', response: { outputSpeech: plain(`Playing ${label}.`), shouldEndSession: true, directives: [this.playDirective(q, 'REPLACE_ALL')] } };
+  }
+
+  makeQueue(items, start = 0) {
+    const from = start < 300 ? 0 : start; // long lists are cut to 300 songs, keeping the chosen one
+    return {
+      tracks: items.slice(from, from + 300).map((it) => ({
+        id: it.Id, title: it.Name, artist: (it.Artists || []).join(', ') || it.AlbumArtist || '', album: it.Album || '',
+        art: this.jellyfin.image(it.ImageTags?.Primary ? it.Id : it.AlbumId, it.ImageTags?.Primary || it.AlbumPrimaryImageTag) || '',
+        duration: Math.round((it.RunTimeTicks || 0) / 1e7),
+      })),
+      index: Math.max(0, Math.min(start - from, items.length - 1)), state: 'PLAYING', offset: 0, at: Date.now(),
+    };
   }
 
   playDirective(q, behavior, offset = 0, expectedPrevious) {
@@ -199,8 +215,12 @@ export class AlexaSkill {
     const q = this.queues.get(device);
     const ok = { version: '1.0', response: {} };
     if (!q) return ok;
-    const [idx] = String(req.token || '').split(':');
-    if (req.type === 'AudioPlayer.PlaybackStarted' && idx !== '') q.index = Number(idx);
+    const [idx, id] = String(req.token || '').split(':');
+    if (q.tracks[Number(idx)]?.id !== id) return ok; // about an older queue
+    const mark = (state) => { Object.assign(q, { state, index: Number(idx), offset: Number(req.offsetInMilliseconds) || 0, at: Date.now() }); this.onChange(); };
+    if (req.type === 'AudioPlayer.PlaybackStarted') mark('PLAYING');
+    if (req.type === 'AudioPlayer.PlaybackStopped' && Number(idx) === q.index) mark('PAUSED');
+    if ((req.type === 'AudioPlayer.PlaybackFinished' && Number(idx) >= q.tracks.length - 1) || req.type === 'AudioPlayer.PlaybackFailed') mark('STOPPED');
     if (req.type === 'AudioPlayer.PlaybackNearlyFinished') {
       const cur = Number(idx);
       if (cur + 1 < q.tracks.length) {

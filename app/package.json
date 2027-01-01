@@ -4,11 +4,16 @@
   "description": "Standalone web app that plays music on Sonos S1 speakers from Apple Music and Jellyfin",
   "type": "module",
   "main": "src/server.js",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node src/server.js",
     "mock": "node test/mock-sonos.js",
     "test": "node --test test/api.test.js"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "alexa-remote2": "8.2.1"
+  }
 }

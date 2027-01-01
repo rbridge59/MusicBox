@@ -64,7 +64,7 @@ EOF
 systemctl daemon-reload && systemctl enable --now musicbox
 ```
 
-There are no npm packages to install; the app only uses Node's built-in modules.
+Run `npm ci` first. The one npm package (alexa-remote2) is only used for Echos in Rooms; everything else uses Node's built-in modules.
 
 ## Set it up
 
@@ -103,6 +103,7 @@ Everything in Settings can also be set in `docker-compose.yml`. Values saved in 
 | `PUBLIC_URL` | | The https address MusicBox is reachable at from the internet (for Alexa). |
 | `ALEXA_PORT` | | Serve the Alexa skill only on this separate port (and not on the main one), e.g. `8081`. |
 | `ALEXA_SKILL_ID` | | Your Alexa skill's ID (`amzn1.ask.skill.…`). |
+| `AMAZON_LOGIN_HOST` / `AMAZON_LOGIN_PORT` | auto / `3467` | Where Amazon's sign-in page opens (this server's LAN address), for Echos in Rooms. |
 | `APPLE_TEAM_ID` | | Apple Developer Team ID, for your own Apple Music library (or set it in Settings). |
 | `APPLE_KEY_ID` | | MusicKit key ID. |
 | `APPLE_KEY_FILE` | | Path to the MusicKit `.p8` key inside the container (mount it read-only), instead of pasting it in Settings. |
@@ -163,7 +164,7 @@ show and play under **Favourites**, and now-playing labels them *Amazon Music*.
 Amazon doesn't let apps push music to an Echo, so MusicBox works as a private Alexa skill: say
 "Alexa, ask MusicBox to play Rumours" (or "…play music by Fleetwood Mac", "…play my playlist Sunday Morning",
 "…shuffle my music"). Pause, resume, next and previous work by voice and with the device's buttons.
-It plays your **Jellyfin** library; Apple Music stays on Sonos.
+By voice it plays your **Jellyfin** library.
 
 It needs MusicBox reachable over https (for example a Cloudflare Tunnel), because Amazon's servers call it.
 
@@ -184,3 +185,20 @@ It needs MusicBox reachable over https (for example a Cloudflare Tunnel), becaus
    (Cloudflare's certificate is a wildcard; pick *trusted certificate authority* only if yours names the exact host).
 6. **Test tab:** set testing to *Development*. The skill then works on every Alexa device on your Amazon account, with no publishing.
 7. In MusicBox Settings › Alexa, enter the public address and the skill ID (shown at the top of the skill's page).
+
+### Echos as speakers in Rooms
+
+Settings › *Alexa speakers in Rooms* › **Sign in to Amazon** lists your Echos (and other Alexa speakers) next to the Sonos rooms.
+
+- **Unofficial.** Amazon has no supported way for an app to start music on an Echo, so this uses the
+  [alexa-remote2](https://www.npmjs.com/package/alexa-remote2) package, which signs in the way the Alexa app does. Amazon can
+  change it, and may ask for a new sign-in.
+- **Signing in** opens Amazon's page through MusicBox at `http://<server>:3467`, only for up to 10 minutes while you sign in. Do it at
+  home, on a computer without the Alexa app. Between your browser and MusicBox it is plain http on your own network. The
+  sign-in (not your password) is kept in `/data/amazon.json`; *Sign out* deletes it. To also remove it at Amazon, deregister the
+  *MusicBox* device in your Amazon account.
+- **Jellyfin** plays exactly what you pick, through the skill above, so the skill must be working.
+- **Apple Music and Spotify** are asked for by name ("play the album Rumours by Fleetwood Mac on apple music"), from the account
+  linked in the Alexa app. Alexa picks the match, and a tapped song plays on its own.
+- Echos play on their own, not in sync with Sonos rooms. There is no queueing, shuffle button, seek or Endless Mix on them, and
+  multi-room groups aren't listed. Only Jellyfin music that MusicBox plays on an Echo is scrobbled.

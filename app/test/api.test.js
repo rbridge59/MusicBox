@@ -23,6 +23,7 @@ const base = `http://127.0.0.1:${PORT}`;
 let stopMock;
 let stopCast;
 let server;
+let data;
 
 const get = async (p) => (await fetch(base + p)).json();
 const post = async (p, body) => {
@@ -38,14 +39,14 @@ const KITCHEN = speakers[4].uuid;
 before(async () => {
   stopMock = await startMock();
   stopCast = await startCastMock();
-  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-'));
+  data = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-'));
   server = spawn(process.execPath, ['src/server.js'], {
     cwd: root,
     env: {
       ...process.env, PORT: String(PORT), DATA_DIR: data, SONOS_HOSTS: speakers[2].ip, POLL_MS: '500',
       JELLYFIN_URL: 'http://127.0.0.30:8096', JELLYFIN_API_KEY: 'test-key',
       APPLE_SEARCH_BASE: 'http://127.0.0.31:8080', APPLE_CHART_BASE: 'http://127.0.0.31:8080',
-      WIKI_BASE: 'http://127.0.0.31:8080', APPLE_MUSIC_API_BASE: 'http://127.0.0.31:8080', APPLE_RETRY_MS: '5', ENQUEUE_RETRY_MS: '5', SPOTIFY_API_BASE: 'http://127.0.0.31:8080/spotify', SPOTIFY_ACCOUNTS_BASE: 'http://127.0.0.31:8080/spaccounts', CAST_HOSTS: '127.0.0.40', CAST_TLS: 'false', ALEXA_SKIP_VERIFY: 'true', ALEXA_SKILL_ID: 'amzn1.ask.skill.test', PUBLIC_URL: 'http://127.0.0.1:18090', LASTFM_API_BASE: 'http://127.0.0.31:8080/2.0/',
+      WIKI_BASE: 'http://127.0.0.31:8080', APPLE_MUSIC_API_BASE: 'http://127.0.0.31:8080', APPLE_RETRY_MS: '5', ENQUEUE_RETRY_MS: '5', SPOTIFY_API_BASE: 'http://127.0.0.31:8080/spotify', SPOTIFY_ACCOUNTS_BASE: 'http://127.0.0.31:8080/spaccounts', CAST_HOSTS: '127.0.0.40', CAST_TLS: 'false', ALEXA_SKIP_VERIFY: 'true', ECHO_LIBRARY: path.join(root, 'test/mock-amazon.js'), ECHO_MOCK_LOG: path.join(data, 'echo.log'), ECHO_OPEN_MS: '600', AMAZON_LOGIN_HOST: '127.0.0.1', ALEXA_SKILL_ID: 'amzn1.ask.skill.test', PUBLIC_URL: 'http://127.0.0.1:18090', LASTFM_API_BASE: 'http://127.0.0.31:8080/2.0/',
     },
     stdio: 'ignore',
   });
@@ -453,6 +454,73 @@ test('Alexa skill: play an album by voice, stream through signed links, next/pau
   // Another skill's request is refused.
   const bad = await fetch(base + '/alexa', { method: 'POST', body: JSON.stringify({ context: { System: { application: { applicationId: 'amzn1.ask.skill.other' } } }, request: { type: 'LaunchRequest', timestamp: new Date().toISOString() } }) });
   assert.equal(bad.status, 403);
+});
+
+test('Alexa speakers: sign in, list Echos beside the rooms, play picks through the skill, Apple Music by name, controls', async () => {
+  const log = () => fs.readFileSync(path.join(data, 'echo.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const until = async (fn) => { for (let i = 0; i < 40; i++) { const v = await fn(); if (v) return v; await sleep(50); } throw new Error('timed out'); };
+  const study = async () => (await get('/api/state')).echo.find((e) => e.id === 'echo:ECHO1');
+  assert.deepEqual((await get('/api/state')).echo, []);
+  await assert.rejects(post('/api/volume', { group: 'echo:ECHO1', volume: 5 }), /Sign in to Amazon/);
+  const login = await post('/api/echo/signin', {});
+  assert.equal(login.loginUrl, 'http://127.0.0.1:3467/');
+  await until(async () => (await get('/api/echo')).speakers.length);
+  // Speakers only: no multi-room group, no phone.
+  let list = (await get('/api/state')).echo;
+  assert.deepEqual(list.map((e) => e.name), ['Hallway Show', 'Study']);
+  assert.equal(list[1].volume, 35);
+  await until(async () => (await get('/api/state')).echo[0].now.title === 'Dreams');
+  const saved = path.join(data, 'amazon.json');
+  assert.equal(fs.statSync(saved).mode & 0o777, 0o600);
+  assert.ok(!JSON.stringify(await get('/api/settings')).includes('refresh-secret'), 'the Amazon sign-in never reaches the browser');
+
+  // Jellyfin: the Echo opens the skill and gets exactly the picked song.
+  const album = (await get('/api/jellyfin/albums')).items[0];
+  await post('/api/jellyfin/play', { group: 'echo:ECHO1', type: 'album', id: album.id, start: 1 });
+  const played = await until(() => log().find((l) => l.played));
+  assert.match(played.played, /^1:/);
+  let s = await study();
+  assert.equal(s.now.state, 'PLAYING');
+  assert.equal(s.now.trackNumber, 2);
+  const q = await get('/api/queue?group=echo%3AECHO1');
+  assert.equal(q.items[1].title, s.now.title);
+
+  // Alexa reports a pause; the app's button then resumes.
+  const event = (type, token, offsetInMilliseconds) => fetch(base + '/alexa', { method: 'POST', body: JSON.stringify({ context: { System: { application: { applicationId: 'amzn1.ask.skill.test' }, device: { deviceId: 'skill-ECHO1' } } }, request: { type, token, offsetInMilliseconds, timestamp: new Date().toISOString() } }) });
+  await event('AudioPlayer.PlaybackStopped', played.played, 30000);
+  s = await study();
+  assert.deepEqual([s.now.state, s.now.position], ['PAUSED_PLAYBACK', 30]);
+  await event('AudioPlayer.PlaybackStarted', '0:some-older-queue', 0);
+  assert.equal((await study()).now.state, 'PAUSED_PLAYBACK');
+  await post('/api/transport', { group: 'echo:ECHO1', action: 'toggle' });
+  assert.equal(log().at(-1).value, 'resume');
+  // Something not started by MusicBox uses the ordinary controls.
+  await post('/api/transport', { group: 'echo:ECHO2', action: 'toggle' });
+  assert.deepEqual(log().at(-1), { serial: 'ECHO2', command: 'pause' });
+
+  await post('/api/volume', { uuid: 'echo:ECHO1', volume: 50 });
+  await post('/api/mute', { uuid: 'echo:ECHO1', mute: true });
+  assert.equal(log().at(-1).value, 0);
+  await post('/api/mute', { uuid: 'echo:ECHO1', mute: false });
+  assert.equal(log().at(-1).value, 50);
+
+  // Apple Music goes by name, in plain words only.
+  await post('/api/apple/play', { group: 'echo:ECHO2', type: 'album', id: '1', title: 'Rumours (Deluxe); "x"', artist: 'Fleetwood Mac' });
+  assert.equal(log().at(-1).value, 'play the album Rumours Deluxe x by Fleetwood Mac on apple music');
+  await post('/api/apple/play', { group: 'echo:ECHO2', type: 'album', id: '1', title: 'Rumours', start: 1, track: { title: 'Dreams', artist: 'Fleetwood Mac' } });
+  assert.equal(log().at(-1).value, 'play the song Dreams by Fleetwood Mac on apple music');
+  await assert.rejects(post('/api/flow/play', { group: 'echo:ECHO2', id: 'x' }), /only works on Sonos/);
+  await assert.rejects(post('/api/jellyfin/play', { group: 'echo:ECHO2', type: 'album', id: album.id, mode: 'add' }), /only play now/);
+
+  // An Echo that doesn't open the skill gives a clear message.
+  const deaf = path.join(data, 'echo.log.deaf');
+  fs.writeFileSync(deaf, '');
+  await assert.rejects(post('/api/jellyfin/play', { group: 'echo:ECHO2', type: 'album', id: album.id }), /didn't open MusicBox/);
+
+  const out = await post('/api/echo/signout', {});
+  assert.equal(out.state, 'out');
+  assert.ok(!fs.existsSync(saved));
+  assert.deepEqual((await get('/api/state')).echo, []);
 });
 
 test('Alexa request checks: certificate URL must be Amazon\'s and requests must be signed', async () => {
