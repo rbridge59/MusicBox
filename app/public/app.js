@@ -90,7 +90,7 @@ function connect() {
   const es = new EventSource('/api/events');
   es.addEventListener('state', (e) => {
     const d = JSON.parse(e.data);
-    S.groups = [...d.groups, ...(d.cast || []).filter((c) => c.online)]; S.players = d.players; S.jellyfin = d.jellyfin; S.error = d.error;
+    S.groups = [...d.groups, ...(d.cast || []).filter((c) => c.online), ...(d.echo || []).filter((c) => c.online)]; S.players = d.players; S.jellyfin = d.jellyfin; S.error = d.error;
     $('#title').textContent = d.title || 'MusicBox';
     S.posAt = Date.now();
     renderNow();
@@ -164,6 +164,7 @@ function renderNow() {
     return;
   }
   el.dataset.group = g.id;
+  el.classList.toggle('is-echo', !!g.echo);
   el.innerHTML = `
     <div class="np">
       <div class="np-art" data-act="immersive">${img(i.art)}</div>
@@ -289,24 +290,11 @@ function setView(v) {
 }
 
 // ---- rooms ----
-function renderRooms() {
-  if (S.dragging.size && [...S.dragging].some((k) => k.startsWith('vol:'))) return;
-  const g = activeGroup();
-  const view = $('#view');
-  if (!g) { view.innerHTML = `<div class="hint">${esc(S.error || 'No speakers found yet.')}</div>`; return; }
-  const inputs = S.players.filter((p) => p.lineIn || p.tv);
-  view.innerHTML = `
-    <div class="section-head">Now controlling</div>
-    <div class="groups">${S.groups.filter((x) => !x.cast).map((x) => {
-      const i = nowInfo(x);
-      return `<button class="group ${x.id === g.id ? 'on' : ''}" data-group="${x.id}">
-        ${img(i.art, 'thumb')}
-        <div class="g-text"><div class="t1">${esc(x.name)}</div><div class="t2">${i.playing ? '▶ ' : ''}${esc(x.now && (x.now.title || x.now.artist) ? [x.now.title, x.now.artist].filter(Boolean).join(' · ') : 'Idle')}</div></div>
-        <span class="g-play" data-gtoggle="${x.id}">${ic(i.playing ? 'pause' : 'play')}</span>
-      </button>`;
-    }).join('')}</div>
-    ${S.groups.some((x) => x.cast) ? `<div class="section-head">Google speakers<span class="muted small">your Jellyfin music only</span></div>
-    <div class="groups">${S.groups.filter((x) => x.cast).map((x) => {
+// Google and Alexa speakers play on their own, so they get a card with a volume slider and no grouping.
+function soloSpeakers(list, title, note, g) {
+  if (!list.length) return '';
+  return `<div class="section-head">${title}<span class="muted small">${note}</span></div>
+    <div class="groups">${list.map((x) => {
       const i = nowInfo(x);
       return `<div class="group cast-dev ${x.id === g.id ? 'on' : ''}">
         <button class="g-main" data-group="${x.id}">
@@ -320,8 +308,28 @@ function renderRooms() {
           ${x.now && x.now.title ? `<button class="tiny-btn" data-gtoggle="${x.id}">${ic(i.playing ? 'pause' : 'play')}</button>` : ''}
         </div>
       </div>`;
-    }).join('')}</div>` : ''}
-    ${g.cast ? `<div class="hint small">${esc(g.name)} is a Google device. It plays on its own and can't join Sonos rooms. Pick an album or playlist from Jellyfin to play it here.</div>` : `
+    }).join('')}</div>`;
+}
+
+function renderRooms() {
+  if (S.dragging.size && [...S.dragging].some((k) => k.startsWith('vol:'))) return;
+  const g = activeGroup();
+  const view = $('#view');
+  if (!g) { view.innerHTML = `<div class="hint">${esc(S.error || 'No speakers found yet.')}</div>`; return; }
+  const inputs = S.players.filter((p) => p.lineIn || p.tv);
+  view.innerHTML = `
+    <div class="section-head">Now controlling</div>
+    <div class="groups">${S.groups.filter((x) => !x.cast && !x.echo).map((x) => {
+      const i = nowInfo(x);
+      return `<button class="group ${x.id === g.id ? 'on' : ''}" data-group="${x.id}">
+        ${img(i.art, 'thumb')}
+        <div class="g-text"><div class="t1">${esc(x.name)}</div><div class="t2">${i.playing ? '▶ ' : ''}${esc(x.now && (x.now.title || x.now.artist) ? [x.now.title, x.now.artist].filter(Boolean).join(' · ') : 'Idle')}</div></div>
+        <span class="g-play" data-gtoggle="${x.id}">${ic(i.playing ? 'pause' : 'play')}</span>
+      </button>`;
+    }).join('')}</div>
+    ${soloSpeakers(S.groups.filter((x) => x.cast), 'Google speakers', 'your Jellyfin music only', g)}
+    ${soloSpeakers(S.groups.filter((x) => x.echo), 'Alexa speakers', 'Jellyfin, Apple Music and Spotify', g)}
+    ${g.cast ? `<div class="hint small">${esc(g.name)} is a Google device. It plays on its own and can't join Sonos rooms. Pick an album or playlist from Jellyfin to play it here.</div>` : g.echo ? `<div class="hint small">${esc(g.name)} is an Alexa speaker. It plays on its own and can't join Sonos rooms. Jellyfin plays exactly what you pick. Apple Music and Spotify are asked for by name, using the account linked in your Alexa app.</div>` : `
     <div class="section-head">Rooms playing with ${esc(player(g.coordinator)?.name || '')}<span class="muted small">tap to add or remove</span></div>
     <div class="rooms">${S.players.map((p) => {
       const inG = g.members.includes(p.uuid);
@@ -879,7 +887,7 @@ function namePrompt(title, value, done) {
 }
 
 // Play something on the active group.
-async function play(item, { mode = 'now', shuffle = false, start = 0, list = null } = {}) {
+async function play(item, { mode = 'now', shuffle = false, start = 0, list = null, track = null } = {}) {
   const g = activeGroup();
   if (!g) return toast('No speakers found', true);
   const label = { now: `Playing on ${g.name}`, next: 'Playing next', add: 'Added to queue' }[mode];
@@ -893,8 +901,9 @@ async function play(item, { mode = 'now', shuffle = false, start = 0, list = nul
     return openDetail(item);
   }
   const path = { apple: '/api/apple/play', applelib: '/api/applelib/play', spotify: '/api/spotify/play' }[item.source] || '/api/jellyfin/play';
-  const body = { group: g.id, type: item.type, id: item.id, title: item.title, mode, shuffle, start };
-  if (list) body.ids = list.map((t) => ({ id: t.id, title: t.title }));
+  const body = { group: g.id, type: item.type, id: item.id, title: item.title, artist: item.artist || item.data?.artist || '', mode, shuffle, start };
+  if (list) body.ids = list.map((t) => ({ id: t.id, title: t.title, artist: t.artist }));
+  if (track) body.track = { title: track.title, artist: track.artist };
   return guard(api(path, body).then(() => toast(label)));
 }
 
@@ -1011,7 +1020,7 @@ function bindBrowse() {
     const row = e.target.closest('[data-track]');
     if (row) {
       const i = Number(row.dataset.track);
-      if (row.dataset.ctx) return play(JSON.parse(row.dataset.ctx), { start: i });
+      if (row.dataset.ctx) return play(JSON.parse(row.dataset.ctx), { start: i, track: S.stack[S.stack.length - 1]?.data?.items?.[i] });
       // A song in search results: play it and keep the rest of the results queued after it.
       const songs = S.lastSongs || [];
       const t = songs[i];
@@ -1373,7 +1382,9 @@ async function openSettings() {
     <label>Public address<input name="publicUrl" placeholder="https://music.russellbridge.co.uk" value="${esc(s.publicUrl)}"></label>
     <label>Alexa skill ID<input name="alexaSkillId" placeholder="amzn1.ask.skill.…" value="${esc(s.alexaSkillId)}"></label>
     ${s.alexa?.endpoint ? `<p class="small muted">Skill endpoint: <b>${esc(s.alexa.endpoint)}</b> (certificate: "My development endpoint is a sub-domain of a domain that has a wildcard certificate from a certificate authority").</p>` : ''}
-    <p class="small muted">Alexa only plays your Jellyfin music. Apple Music stays on Sonos.</p>
+    <h4>Alexa speakers in Rooms</h4>
+    <div id="echo-status">${echoStatus(s.echo)}</div>
+    <p class="small muted">Signing in lists your Echos next to the Sonos rooms. Amazon has no official way to do this, so MusicBox signs in the way the Alexa app does; Amazon may ask you to sign in again now and then. Sign in at home, on a computer without the Alexa app. What you type goes through MusicBox over your home network to Amazon; MusicBox keeps the sign-in, not your password.</p>
     <h4>Last.fm scrobbling</h4>
     <div id="lfm-status" class="small">${lfmStatus(s.lastfm)}</div>
     <label>API key<input name="lastfmApiKey" placeholder="From last.fm/api/account/create" value="${esc(s.lastfmApiKey)}"></label>
@@ -1420,6 +1431,17 @@ async function openSettings() {
     location.href = r.url;
   })()));
   $('#sp-signout')?.addEventListener('click', () => guard(api('/api/spotify/signout', {}).then(() => { S.cache.clear(); openSettings(); })));
+  $('#echo-status').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-echo]');
+    if (!b) return;
+    b.disabled = true;
+    try {
+      const st = await api(`/api/echo/${b.dataset.echo}`, {});
+      if (st.loginUrl) window.open(st.loginUrl, '_blank');
+      showEcho(st);
+    } catch (err) { toast(err.message, true); showEcho(await api('/api/echo').catch(() => null)); }
+  });
+  showEcho(s.echo);
   $('#lfm-disconnect')?.addEventListener('click', () => guard(api('/api/lastfm/disconnect', {}).then(openSettings)));
   $('#lfm-flush')?.addEventListener('click', () => guard(api('/api/lastfm/flush', {}).then((st) => { $('#lfm-status').innerHTML = lfmStatus(st); })));
   $('#settings').addEventListener('submit', (e) => {
@@ -1440,6 +1462,24 @@ async function openSettings() {
   $('#rediscover').addEventListener('click', () => guard(api('/api/rediscover', {}).then(() => toast('Speaker search done'))));
 }
 window.openSettings = openSettings;
+
+// While a sign-in is under way, keep asking until it has finished.
+function showEcho(st) {
+  const el = $('#echo-status');
+  if (!el || !st) return;
+  const html = echoStatus(st);
+  if (el.dataset.html !== html) { el.dataset.html = html; el.innerHTML = html; }
+  if (st.state === 'signing-in' || st.state === 'connecting' || (st.signedIn && !st.speakers.length)) {
+    setTimeout(async () => { if ($('#echo-status') === el) showEcho(await api('/api/echo').catch(() => st)); }, 3000);
+  }
+}
+function echoStatus(st) {
+  if (!st) return '';
+  if (st.signedIn) return `<div class="small">✓ Signed in to Amazon. ${st.speakers.length ? `Speakers: ${st.speakers.map((x) => `${esc(x.name)}${x.online ? '' : ' (offline)'}`).join(', ')}` : 'Looking for speakers…'}</div><div class="row-btns"><button type="button" class="btn ghost" data-echo="signout">Sign out of Amazon</button></div>`;
+  if (st.state === 'connecting') return '<div class="small">Connecting to Amazon…</div>';
+  if (st.state === 'signing-in') return `<div class="small">Sign in on the page that just opened, or <a href="${esc(st.loginUrl)}" target="_blank" rel="noopener">open it here</a>. It only works on your home network, for 10 minutes.</div><div class="row-btns"><button type="button" class="btn ghost" data-echo="signout">Cancel</button></div>`;
+  return `${st.error ? `<div class="small err-text">${esc(st.error)}</div>` : ''}<div class="row-btns"><button type="button" class="btn ghost" data-echo="signin">Sign in to Amazon</button></div>`;
+}
 
 function lfmStatus(l) {
   if (!l) return '';

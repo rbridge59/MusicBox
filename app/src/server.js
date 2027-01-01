@@ -11,6 +11,7 @@ import { AppleLibrary } from './applelibrary.js';
 import { Spotify } from './spotify.js';
 import { CastManager } from './cast.js';
 import { AlexaSkill } from './alexa.js';
+import { EchoManager } from './echo.js';
 import { Readable } from 'node:stream';
 import crypto from 'node:crypto';
 import { Jellyfin } from './jellyfin.js';
@@ -115,11 +116,16 @@ if (!dataSecret) {
   try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(SECRET_FILE, dataSecret, { mode: 0o600 }); } catch {}
 }
 const alexa = new AlexaSkill({ jellyfin, getConfig: config, dataSecret, log });
+// ECHO_LIBRARY swaps in a pretend Amazon for the tests.
+const echo = new EchoManager({ skill: alexa, dataDir: DATA_DIR, log, ...(process.env.ECHO_LIBRARY ? { loadLibrary: async () => (await import(process.env.ECHO_LIBRARY)).default } : {}) });
+echo.start();
 const history = new History({ dataDir: DATA_DIR, log });
 const endless = new EndlessMix({ sonos, apple, jellyfin, lastfm, history, dataDir: DATA_DIR, log });
+// Only what MusicBox itself plays on an Echo is scrobbled, not what others ask Alexa for.
+const echoScrobbles = () => echo.list().filter((g) => g.now.source === 'queue');
 sonos.on('change', () => {
   const snap = sonos.snapshot();
-  try { lastfm.observe([...snap.groups, ...cast.list()]); } catch (e) { log.warn(`scrobble: ${e.message}`); }
+  try { lastfm.observe([...snap.groups, ...cast.list(), ...echoScrobbles()]); } catch (e) { log.warn(`scrobble: ${e.message}`); }
   try { history.observe(snap.groups, snap.players, sonos.status); } catch (e) { log.warn(`history: ${e.message}`); }
   endless.check().catch(() => {});
 });
@@ -148,6 +154,7 @@ function stateJson() {
   const snap = sonos.snapshot();
   snap.groups.forEach((g) => { g.endless = endless.enabled(g.id); });
   snap.cast = cast.list();
+  snap.echo = echo.list();
   return JSON.stringify({ ...snap, jellyfin: jellyfin.configured, title: config().title });
 }
 function broadcast() {
@@ -161,8 +168,8 @@ function broadcast() {
   }, 150);
 }
 sonos.on('change', broadcast);
-cast.on('change', () => {
-  try { lastfm.observe([...sonos.snapshot().groups, ...cast.list()]); } catch {}
+for (const m of [cast, echo]) m.on('change', () => {
+  try { lastfm.observe([...sonos.snapshot().groups, ...cast.list(), ...echoScrobbles()]); } catch {}
   broadcast();
 });
 sonos.on('queue', (id) => { for (const res of clients) res.write(`event: queue\ndata: ${JSON.stringify({ group: id })}\n\n`); });
@@ -250,20 +257,27 @@ route('GET', '/api/state', async () => JSON.parse(stateJson()));
 
 route('POST', '/api/transport', async ({ body }) => {
   if (CastManager.isCast(body.group)) { await cast.device(body.group).control(body.action, body.value); return { ok: true }; }
+  if (EchoManager.isEcho(body.group)) { await echo.control(body.group, body.action, body.value); return { ok: true }; }
   return sonos.transport(body.group, body.action, body.value);
 });
 route('POST', '/api/volume', async ({ body }) => {
   const castId = [body.uuid, body.group].find((x) => CastManager.isCast(x));
   if (castId) { await cast.device(castId).control('volume', Number(body.volume)); return { ok: true }; }
+  const echoId = [body.uuid, body.group].find((x) => EchoManager.isEcho(x));
+  if (echoId) { await echo.control(echoId, 'volume', Number(body.volume)); return { ok: true }; }
   if (body.uuid) await sonos.setVolume(body.uuid, Number(body.volume));
   else await sonos.setGroupVolume(body.group, Number(body.volume));
   return { ok: true };
 });
 route('POST', '/api/mute', async ({ body }) => {
   if (CastManager.isCast(body.uuid)) { await cast.device(body.uuid).control('mute', !!body.mute); return { ok: true }; }
+  if (EchoManager.isEcho(body.uuid)) { await echo.control(body.uuid, 'mute', !!body.mute); return { ok: true }; }
   await sonos.setMute(body.uuid, !!body.mute); return { ok: true };
 });
 route('GET', '/api/cast', async () => ({ devices: cast.list() }));
+route('GET', '/api/echo', async () => echo.status());
+route('POST', '/api/echo/signin', async () => echo.signIn());
+route('POST', '/api/echo/signout', async () => echo.signOut());
 route('POST', '/api/cast/discover', async () => ({ devices: await cast.discover() }));
 route('POST', '/api/group', async ({ body }) => sonos.setGroup(body.coordinator, body.members || []));
 route('POST', '/api/ungroup', async ({ body }) => sonos.ungroup(body.uuid));
@@ -309,7 +323,13 @@ route('GET', '/api/apple/search', async ({ query }) => apple.search(query.get('q
 route('GET', '/api/apple/top', async () => ({ items: await apple.top() }));
 route('GET', '/api/apple/album/:id', async ({ params }) => apple.album(params.id));
 route('GET', '/api/apple/artist/:id', async ({ params }) => apple.artist(params.id));
+// On an Echo, Apple Music and Spotify are played by name: the picked song, or the whole album or playlist.
+async function playNamedOnEcho(source, body) {
+  const song = body.track || (Array.isArray(body.ids) && body.ids[Number(body.start) || 0]);
+  return echo.playNamed(body.group, source, song ? { ...song, type: 'song' } : body);
+}
 async function playApple(body) {
+  if (EchoManager.isEcho(body.group)) return playNamedOnEcho('apple', body);
   const account = await sonos.detectAppleAccount();
   let items;
   let start = Number(body.start) || 0;
@@ -352,6 +372,7 @@ route('GET', '/api/applelib/home', async () => {
 route('GET', '/api/applelib/playlist/:id', async ({ params }) => appleLib.playlist(params.id));
 route('GET', '/api/applelib/album/:id', async ({ params }) => appleLib.album(params.id));
 async function playAppleLibrary(body) {
+  if (EchoManager.isEcho(body.group)) return playNamedOnEcho('apple', body);
   let tracks = await appleLib.tracksFor(body.type, body.id);
   if (!tracks.length) throw Object.assign(new Error('None of these songs are in the Apple Music catalogue, so Sonos can\'t play them'), { status: 400 });
   let start = Number(body.start) || 0;
@@ -381,6 +402,7 @@ route('GET', '/api/spotify/album/:id', async ({ params }) => spotify.album(param
 route('GET', '/api/spotify/artist/:id', async ({ params }) => spotify.artist(params.id));
 route('GET', '/api/spotify/playlist/:id', async ({ params }) => spotify.playlist(params.id));
 async function playSpotify(body) {
+  if (EchoManager.isEcho(body.group)) return playNamedOnEcho('spotify', body);
   const account = await sonos.detectSpotifyAccount();
   if (!account?.sn && !config().spotifySn) {
     throw Object.assign(new Error('Spotify isn\'t linked in your Sonos app yet. Add it there (Settings › Services), then try again.'), { status: 400 });
@@ -423,6 +445,7 @@ async function playJellyfin(body) {
     await cast.device(body.group).load(tracks.map((t) => jellyfin.castItem(t)), start);
     return { ok: true };
   }
+  if (EchoManager.isEcho(body.group)) { await echo.playTracks(body.group, tracks, start); return { ok: true }; }
   return sonos.playItems(body.group, tracks.map((t) => jellyfin.sonosItem(t)), body.mode || 'now', start);
 }
 route('POST', '/api/jellyfin/play', async ({ body }) => playJellyfin(body));
@@ -443,6 +466,7 @@ route('GET', '/api/settings', async () => {
     spotifyAccount: sonos.spotifyAccount,
     appleLibrary: appleLib.status(),
     alexa: alexa.status(),
+    echo: echo.status(),
     lastfmSession: undefined,
     lastfm: lastfm.status(),
     appleAccount: sonos.appleAccount,
@@ -591,7 +615,11 @@ route('POST', '/api/quickplay/move', async ({ body }) => {
 route('POST', '/api/quickplay/play', async ({ body }) => {
   const q = quick.find((x) => x.id === body.id);
   if (!q) throw Object.assign(new Error('Tile not found'), { status: 404 });
-  const base = { group: body.group, mode: 'now', shuffle: !!body.shuffle, id: q.ref, type: q.type, title: q.title };
+  const base = { group: body.group, mode: 'now', shuffle: !!body.shuffle, id: q.ref, type: q.type, title: q.title, artist: q.type === 'album' ? q.subtitle : '' };
+  if (EchoManager.isEcho(body.group)) {
+    if (['favourite', 'sonosplaylist', 'flow', 'collection'].includes(q.type)) throw Object.assign(new Error('That tile only plays on Sonos rooms'), { status: 400 });
+    if (q.source === 'apple') return playApple(base);
+  }
   if (q.type === 'favourite') {
     if (!favCache.find((f) => f.id === q.ref)) favCache = await sonos.favourites();
     const fav = favCache.find((f) => f.id === q.ref) || favCache.find((f) => f.title === q.title);
@@ -745,6 +773,15 @@ async function handle(req, res) {
       if (pathname === '/api/queue' && req.method === 'GET') return send(res, 200, { items: cast.device(url.searchParams.get('group')).queue.map((t, i) => ({ index: i + 1, title: t.title, artist: t.artist, album: t.album, art: t.art, duration: t.duration })), total: cast.device(url.searchParams.get('group')).queue.length, cast: true });
       if (pathname === '/api/endless' && req.method === 'GET') return send(res, 200, { enabled: false });
       throw Object.assign(new Error('Google devices can play your Jellyfin music only. Apple Music, favourites and Sonos playlists play on Sonos rooms.'), { status: 400 });
+    }
+    const echoId = [body.group, url.searchParams.get('group')].find((x) => EchoManager.isEcho(x));
+    if (echoId) {
+      if (pathname === '/api/queue' && req.method === 'GET') return send(res, 200, echo.queue(echoId));
+      const plays = ['/api/jellyfin/play', '/api/apple/play', '/api/applelib/play', '/api/spotify/play', '/api/quickplay/play'];
+      if (!['/api/transport', '/api/volume', '/api/mute', ...plays].includes(pathname)) {
+        throw Object.assign(new Error('That only works on Sonos rooms. On an Echo you can play albums, artists, playlists and songs.'), { status: 400 });
+      }
+      if (plays.includes(pathname) && (body.mode || 'now') !== 'now') throw Object.assign(new Error('An Echo can only play now, not queue'), { status: 400 });
     }
     const out = await r.handler({ req, body, query: url.searchParams, params });
     if (out && out.__redirect) { res.writeHead(302, { Location: out.__redirect, 'Cache-Control': 'no-store' }); return res.end(); }
